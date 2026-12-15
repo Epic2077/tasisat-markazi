@@ -7,7 +7,7 @@ import { Badge } from "../ui/badge";
 
 export default function Banner() {
   return (
-    <div className="flex relative items-center  w-[95%] h-110  rounded-lg ">
+    <div className="flex relative items-center  h-110  rounded-lg ">
       <Image
         src="/images/banner.png"
         alt="banner"
@@ -15,7 +15,7 @@ export default function Banner() {
         // height={400}
         fill
       />
-      <div className="flex flex-col gap-6 mr-20 z-10">
+      <div className="flex flex-col gap-6 mr-20 z-1">
         <Badge className="bg-accent py-4 mb-2 text-base px-5 border-amber-100 border-5 text-foreground font-bold">
           با کیفیت، مطمئن، اقتصادی
         </Badge>
@@ -38,11 +38,11 @@ export default function Banner() {
       </Button>
       <div className="absolute bottom-5 left-0 right-0">
         <div className="flex justify-center gap-2">
-          <div className="w-3 h-3 bg-foreground/60 rounded-full flex items-center justify-center">
+          <div className="w-3 h-3 bg-background rounded-full flex items-center justify-center">
             <div className="w-1.5 h-1.5 bg-accent rounded-full"></div>
           </div>
-          <div className="w-3 h-3 bg-foreground/60 rounded-full flex items-center justify-center"></div>
-          <div className="w-3 h-3 bg-foreground/60 rounded-full flex items-center justify-center"></div>
+          <div className="w-3 h-3 bg-background rounded-full flex items-center justify-center"></div>
+          <div className="w-3 h-3 bg-background rounded-full flex items-center justify-center"></div>
         </div>
       </div>
     </div>

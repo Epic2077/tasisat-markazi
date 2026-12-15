@@ -25,7 +25,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <Header />
           <Navigation />
         </div>
-        <div className="px-8">{children}</div>
+        <div>{children}</div>
       </body>
     </html>
   );

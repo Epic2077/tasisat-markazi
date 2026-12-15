@@ -12,7 +12,7 @@ import { components } from "@/lib/context/Home";
 
 export default function Navigation() {
   return (
-    <NavigationMenu className="mx-auto  w-full h-16 bg-[#FBF9F8]">
+    <NavigationMenu className="mx-auto z-10  min-w-full h-16 bg-[#FBF9F8]">
       <NavigationMenuList className="gap-8">
         <NavigationMenuItem>
           <NavigationMenuLink
