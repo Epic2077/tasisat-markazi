@@ -1,52 +1,35 @@
+import Link from "next/link";
 import { Grid2X2 } from "lucide-react";
 import CategoriesCard from "./CategoriesCard";
+import type { HomeCategory } from "@/src/services/catalog";
 
-export default function Categories() {
-  const categories = [
-    {
-      id: 1,
-      title: "بخاری ها",
-      image: "/images/heater.png",
-    },
-    {
-      id: 2,
-      title: "کولر آبی",
-      image: "/images/air-cooler.webp",
-    },
-    {
-      id: 3,
-      title: "اسپیلت",
-      image: "/images/split.png",
-    },
-    {
-      id: 4,
-      title: "پکیج",
-      image: "/images/boiler.png",
-    },
-    {
-      id: 5,
-      title: "رادیاتور",
-      image: "/images/radiator.png",
-    },
-    {
-      id: 6,
-      title: "حوله خشک کن",
-      image: "/images/towel-radiator.png",
-    },
-  ];
+export default function Categories({
+  categories,
+}: {
+  categories: HomeCategory[];
+}) {
+  if (categories.length === 0) return null;
+
   return (
-    <div className="flex rounded-3xl bg-secondary shadow-[0px_0px_50px_rgba(0,0,0,0.25)] w-full h-44 mt-5 border border-border/10 items-center justify-between">
+    <div className="mt-5 flex w-full flex-wrap items-stretch justify-between rounded-3xl border border-border/10 bg-secondary shadow-[0px_0px_50px_rgba(0,0,0,0.12)]">
       {categories.map((category) => (
-        <div key={category.id} className="flex w-full">
-          <CategoriesCard ImageSrc={category.image} title={category.title} />
+        <div key={category.slug} className="flex w-1/2 sm:w-1/3 lg:w-auto lg:flex-1">
+          <CategoriesCard
+            ImageSrc={category.imageKey ?? "/images/other.png"}
+            title={category.name}
+            href={`/categories/${category.slug}`}
+          />
         </div>
       ))}
-      <div className="flex flex-col  items-center gap-8  hover:scale-105 duration-200">
-        <div className="w-18 h-18 rounded-full bg-foreground/10 flex flex-col items-center justify-center mx-14 ">
-          <Grid2X2 className="text-foreground size-6 " />
+      <Link
+        href="/products"
+        className="flex flex-col items-center justify-center gap-2 px-6 py-4 transition hover:scale-105"
+      >
+        <div className="flex size-14 items-center justify-center rounded-full bg-foreground/10">
+          <Grid2X2 className="size-6 text-foreground" />
         </div>
-        <p className="font-bold text-lg">مشاهده همه</p>
-      </div>
+        <p className="text-base font-bold">مشاهده همه</p>
+      </Link>
     </div>
   );
 }

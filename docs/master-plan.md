@@ -626,6 +626,8 @@ Each phase is independently useful, excludes features that depend on later phase
 
 ### Phase 1 — Core Foundation & Storefront (Solo 6–8 DW · Team 3–4 DW)
 
+> **Status:** In progress — DB schema v2 (category descriptions, search log), seed pipeline, cached catalog services, product/category/search pages, Digikala-style mega menu, SEO foundation, unit + integration tests.
+
 - **Objectives:** a functional, crawlable, database-backed storefront.
 - **Inclusions:** project cleanup; design system + tokens; RTL global layout (header/nav/footer); Supabase/Postgres + Drizzle setup; seed data (real categories/products/attributes); product listing + detail pages; category pages with configurable filters; search with Persian normalization; per-page SEO metadata, sitemap, robots; not-found/loading/error pages; fix audit items 1–9.
 - **Exclusions:** cart/checkout, admin panel, AI, analytics.

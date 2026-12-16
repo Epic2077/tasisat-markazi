@@ -62,6 +62,7 @@ export const categories = pgTable(
     parentId: uuid("parent_id"),
     slug: text("slug").notNull().unique(),
     name: text("name").notNull(),
+    description: text("description"),
     status: catalogStatus("status").notNull().default("draft"),
     imageId: uuid("image_id").references(() => mediaAssets.id, {
       onDelete: "set null",

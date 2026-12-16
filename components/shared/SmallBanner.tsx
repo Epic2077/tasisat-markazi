@@ -1,5 +1,6 @@
 import Image from "next/image";
-import { Button } from "../ui/button";
+import Link from "next/link";
+import type { AppRoute } from "@/src/lib/routes";
 import { ChevronLeft } from "lucide-react";
 
 interface SmallBannerProps {
@@ -7,8 +8,9 @@ interface SmallBannerProps {
   description?: string;
   src: string;
   direction: "left" | "right";
-  href: string;
+  href: AppRoute;
   buttonText: string;
+  icon?: React.ReactNode;
 }
 
 export default function SmallBanner({
@@ -18,31 +20,39 @@ export default function SmallBanner({
   direction,
   href,
   buttonText,
+  icon,
 }: SmallBannerProps) {
   return (
     <div
-      className={`relative flex ${direction === "left" ? "flex-row" : "flex-row-reverse"} px-6 items-center justify-between rounded-3xl bg-secondary shadow-[0px_0px_50px_rgba(0,0,0,0.25)] w-full h-58 my-10  mt-5 `}
+      className={`relative flex ${direction === "left" ? "flex-row" : "flex-row-reverse"} my-5 h-48 items-center justify-between overflow-hidden rounded-3xl bg-secondary px-6 shadow-[0px_0px_50px_rgba(0,0,0,0.15)] md:h-56`}
     >
-      <Image src={src} alt={title} fill className="object-cover rounded-3xl" />
+      <Image
+        src={src}
+        alt={title}
+        fill
+        sizes="(max-width: 768px) 100vw, 50vw"
+        className="rounded-3xl object-cover"
+      />
       <div
-        className={`flex flex-col gap-2 mt-10 z-1 text-background text-${direction === "left" ? "right" : "left"}`}
+        className={`relative z-1 flex flex-col gap-2 text-background ${direction === "left" ? "text-right" : "text-left"}`}
       >
-        <h2 className="font-bold text-2xl">{title}</h2>
-        {description && <p className="text-sm">{description}</p>}
-        <Button
-          className={`w-full rounded-full bg-background text-foreground flex items-center mt-2 max-w-40 ${direction === "left" ? "ml-auto" : "mr-auto"} hover:bg-background/80 duration-200`}
-          variant="outline"
-        >
-          <a
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center "
+        {icon && (
+          <span
+            className={`flex-shrink-0 ${direction === "left" ? "ml-auto" : "mr-auto"}  items-center justify-center rounded-full text-background`}
           >
-            {buttonText}
-            <ChevronLeft className={`size-5 mr-2 `} />
-          </a>
-        </Button>
+            {icon}
+          </span>
+        )}
+
+        <h2 className="text-xl font-bold md:text-2xl">{title}</h2>
+        {description && <p className="text-sm">{description}</p>}
+        <Link
+          href={href}
+          className={`mt-2 inline-flex h-9 w-40 items-center justify-center gap-1 rounded-full bg-background text-sm font-medium text-foreground transition-colors hover:bg-background/80 ${direction === "left" ? "ml-auto" : "mr-auto"}`}
+        >
+          {buttonText}
+          <ChevronLeft className="size-4" />
+        </Link>
       </div>
     </div>
   );

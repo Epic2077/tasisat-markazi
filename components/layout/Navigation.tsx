@@ -1,5 +1,4 @@
-﻿import Link from "next/link";
-import type { Route } from "next";
+import Link from "next/link";
 import {
   NavigationMenu,
   NavigationMenuContent,
@@ -9,92 +8,113 @@ import {
   NavigationMenuTrigger,
   navigationMenuTriggerStyle,
 } from "../ui/navigation-menu";
-import { components } from "@/lib/context/Home";
+import {
+  DesktopCategoriesMenu,
+  MobileCategoriesMenu,
+} from "./CategoriesMegaMenu";
+import type { NavMenuCategory } from "@/src/services/catalog";
 
-export default function Navigation() {
+export default function Navigation({ menu }: { menu: NavMenuCategory[] }) {
   return (
-    <NavigationMenu className="mx-auto z-10  min-w-full h-16 bg-[#FBF9F8]">
-      <NavigationMenuList className="gap-8">
-        <NavigationMenuItem>
-          <NavigationMenuLink
-            className={
-              navigationMenuTriggerStyle() +
-              "text-accent border-b-2 border-accent"
-            }
-            render={
-              <Link className="text-accent" href="/">
-                ØµÙØ­Ù‡ Ø§ØµÙ„ÛŒ
-              </Link>
-            }
-          />
-        </NavigationMenuItem>
-        <NavigationMenuItem className="hidden md:flex">
-          <NavigationMenuTrigger className="gap-2">
-            Ù…Ø­ØµÙˆÙ„Ø§Øª
-          </NavigationMenuTrigger>
-          <NavigationMenuContent>
-            <ul className="grid w-[400px] gap-2 md:w-[500px] md:grid-cols-2 lg:w-[600px]">
-              {components.map((component) => (
-                <ListItem
-                  key={component.title}
-                  title={component.title}
-                  href={component.href}
-                >
-                  {component.description}
-                </ListItem>
-              ))}
-            </ul>
-          </NavigationMenuContent>
-        </NavigationMenuItem>
-        <NavigationMenuItem>
-          <NavigationMenuLink
-            className={navigationMenuTriggerStyle()}
-            render={<Link href="/offers">Ù¾ÛŒØ´Ù†Ù‡Ø§Ø¯ ÙˆÛŒÚ˜Ù‡</Link>}
-          />
-        </NavigationMenuItem>
-        <NavigationMenuItem>
-          <NavigationMenuLink
-            className={navigationMenuTriggerStyle()}
-            render={<Link href="/blog">Ù…Ø¬Ù„Ù‡ Ùˆ Ø±Ø§Ù‡Ù†Ù…Ø§</Link>}
-          />
-        </NavigationMenuItem>
-        <NavigationMenuItem>
-          <NavigationMenuLink
-            className={navigationMenuTriggerStyle()}
-            render={<Link href="/about">Ø¯Ø±Ø¨Ø§Ø±Ù‡ Ù…Ø§</Link>}
-          />
-        </NavigationMenuItem>
-        <NavigationMenuItem>
-          <NavigationMenuLink
-            className={navigationMenuTriggerStyle()}
-            render={<Link href="/contact">ØªÙ…Ø§Ø³ Ø¨Ø§ Ù…Ø§</Link>}
-          />
-        </NavigationMenuItem>
-      </NavigationMenuList>
-    </NavigationMenu>
-  );
-}
+    <nav aria-label="منوی اصلی" className="border-b border-border/60 bg-[#FBF9F8]">
+      <div className="mx-auto max-w-7xl px-4">
+        <NavigationMenu className="hidden h-16 min-w-full md:flex">
+          <NavigationMenuList className="gap-6">
+            <NavigationMenuItem>
+              <NavigationMenuLink
+                className={
+                  navigationMenuTriggerStyle() +
+                  "border-b-2 border-accent text-accent"
+                }
+                render={
+                  <Link className="text-accent" href="/">
+                    صفحه اصلی
+                  </Link>
+                }
+              />
+            </NavigationMenuItem>
+            <NavigationMenuItem>
+              <NavigationMenuTrigger className="gap-2">
+                محصولات
+              </NavigationMenuTrigger>
+              <NavigationMenuContent>
+                <DesktopCategoriesMenu menu={menu} />
+              </NavigationMenuContent>
+            </NavigationMenuItem>
+            <NavigationMenuItem>
+              <NavigationMenuLink
+                className={navigationMenuTriggerStyle()}
+                render={<Link href="/products">همه محصولات</Link>}
+              />
+            </NavigationMenuItem>
+            <NavigationMenuItem>
+              <NavigationMenuLink
+                className={navigationMenuTriggerStyle()}
+                render={<Link href="/offers">پیشنهاد ویژه</Link>}
+              />
+            </NavigationMenuItem>
+            <NavigationMenuItem>
+              <NavigationMenuLink
+                className={navigationMenuTriggerStyle()}
+                render={<Link href="/blog">مجله و راهنما</Link>}
+              />
+            </NavigationMenuItem>
+            <NavigationMenuItem>
+              <NavigationMenuLink
+                className={navigationMenuTriggerStyle()}
+                render={<Link href="/about">درباره ما</Link>}
+              />
+            </NavigationMenuItem>
+            <NavigationMenuItem>
+              <NavigationMenuLink
+                className={navigationMenuTriggerStyle()}
+                render={<Link href="/contact">تماس با ما</Link>}
+              />
+            </NavigationMenuItem>
+          </NavigationMenuList>
+        </NavigationMenu>
 
-function ListItem({
-  title,
-  children,
-  href,
-  ...props
-}: React.ComponentPropsWithoutRef<"li"> & { href: Route<string> }) {
-  return (
-    <li {...props}>
-      <NavigationMenuLink
-        render={
-          <Link href={href}>
-            <div className="flex flex-col gap-1 text-sm">
-              <div className="leading-none font-medium">{title}</div>
-              <div className="line-clamp-2 text-muted-foreground">
-                {children}
-              </div>
+        <div className="space-y-2 py-2 md:hidden">
+          <details className="group rounded-lg border border-border/70 bg-card">
+            <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 text-sm font-semibold">
+              <span>دسته‌بندی محصولات</span>
+              <span className="text-xs text-muted-foreground group-open:hidden">
+                باز کردن
+              </span>
+              <span className="hidden text-xs text-muted-foreground group-open:inline">
+                بستن
+              </span>
+            </summary>
+            <div className="border-t border-border/60 p-2">
+              <MobileCategoriesMenu menu={menu} />
             </div>
-          </Link>
-        }
-      />
-    </li>
+          </details>
+
+          <div className="flex items-center gap-4 overflow-x-auto pb-1 text-sm">
+            <Link href="/" className="whitespace-nowrap font-semibold text-accent">
+              صفحه اصلی
+            </Link>
+            <Link
+              href="/products"
+              className="whitespace-nowrap text-muted-foreground hover:text-accent"
+            >
+              همه محصولات
+            </Link>
+            <Link
+              href="/offers"
+              className="whitespace-nowrap text-muted-foreground hover:text-accent"
+            >
+              پیشنهاد ویژه
+            </Link>
+            <Link
+              href="/blog"
+              className="whitespace-nowrap text-muted-foreground hover:text-accent"
+            >
+              مجله و راهنما
+            </Link>
+          </div>
+        </div>
+      </div>
+    </nav>
   );
 }
