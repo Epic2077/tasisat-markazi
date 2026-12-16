@@ -44,12 +44,6 @@ export default function Navigation({ menu }: { menu: NavMenuCategory[] }) {
             <NavigationMenuItem>
               <NavigationMenuLink
                 className={navigationMenuTriggerStyle()}
-                render={<Link href="/products">همه محصولات</Link>}
-              />
-            </NavigationMenuItem>
-            <NavigationMenuItem>
-              <NavigationMenuLink
-                className={navigationMenuTriggerStyle()}
                 render={<Link href="/offers">پیشنهاد ویژه</Link>}
               />
             </NavigationMenuItem>
@@ -93,12 +87,6 @@ export default function Navigation({ menu }: { menu: NavMenuCategory[] }) {
           <div className="flex items-center gap-4 overflow-x-auto pb-1 text-sm">
             <Link href="/" className="whitespace-nowrap font-semibold text-accent">
               صفحه اصلی
-            </Link>
-            <Link
-              href="/products"
-              className="whitespace-nowrap text-muted-foreground hover:text-accent"
-            >
-              همه محصولات
             </Link>
             <Link
               href="/offers"

@@ -35,32 +35,44 @@ export function DesktopCategoriesMenu({ menu }: { menu: NavMenuCategory[] }) {
 
   return (
     <div className="flex h-[380px] w-[min(920px,92vw)] overflow-hidden rounded-xl bg-popover text-popover-foreground">
-      <ul className="w-56 shrink-0 overflow-y-auto border-l border-border/70 bg-muted/30 p-1.5">
-        {menu.map((category) => {
-          const isActive = category.slug === active.slug;
-          return (
-            <li key={category.slug}>
-              <button
-                type="button"
-                onMouseEnter={() => setActiveSlug(category.slug)}
-                onFocus={() => setActiveSlug(category.slug)}
-                onClick={() => setActiveSlug(category.slug)}
-                aria-expanded={isActive}
-                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-right text-sm transition-colors ${
-                  isActive
-                    ? "bg-background font-bold text-accent shadow-sm"
-                    : "hover:bg-background/70"
-                }`}
-              >
-                <span>{category.name}</span>
-                <ChevronLeft
-                  className={`size-4 shrink-0 transition-transform ${isActive ? "text-accent" : "text-muted-foreground"}`}
-                />
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+      <div className="flex w-56 shrink-0 flex-col border-l border-border/70 bg-muted/30">
+        <ul className="flex-1 overflow-y-auto p-1.5">
+          {menu.map((category) => {
+            const isActive = category.slug === active.slug;
+            return (
+              <li key={category.slug}>
+                <button
+                  type="button"
+                  onMouseEnter={() => setActiveSlug(category.slug)}
+                  onFocus={() => setActiveSlug(category.slug)}
+                  onClick={() => setActiveSlug(category.slug)}
+                  aria-expanded={isActive}
+                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-right text-sm transition-colors ${
+                    isActive
+                      ? "bg-background font-bold text-accent shadow-sm"
+                      : "hover:bg-background/70"
+                  }`}
+                >
+                  <span>{category.name}</span>
+                  <ChevronLeft
+                    className={`size-4 shrink-0 transition-transform ${isActive ? "text-accent" : "text-muted-foreground"}`}
+                  />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+
+        <div className="border-t border-border/70 p-2">
+          <Link
+            href="/products"
+            className="flex h-9 w-full items-center justify-center gap-1 rounded-lg bg-accent text-sm font-bold text-foreground transition-colors hover:bg-accent/80"
+          >
+            همه محصولات
+            <ChevronLeft className="size-4" />
+          </Link>
+        </div>
+      </div>
 
       <div className="flex-1 overflow-y-auto p-4">
         <div className="mb-3">
@@ -130,6 +142,13 @@ export function DesktopCategoriesMenu({ menu }: { menu: NavMenuCategory[] }) {
 export function MobileCategoriesMenu({ menu }: { menu: NavMenuCategory[] }) {
   return (
     <div className="space-y-1.5">
+      <Link
+        href="/products"
+        className="flex h-10 w-full items-center justify-center gap-1 rounded-lg bg-accent text-sm font-bold text-foreground transition-colors hover:bg-accent/80"
+      >
+        همه محصولات
+        <ChevronLeft className="size-4" />
+      </Link>
       {menu.map((category) => (
         <details key={category.slug} className="group rounded-lg border border-border/60">
           <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 text-sm font-semibold">
