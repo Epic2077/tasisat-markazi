@@ -25,7 +25,7 @@ This document is the single source of truth for architecture and sequencing. It 
 8. **Messaging bridge** — Telegram bot (and optional WhatsApp) for delivering leads, AI-conversation summaries, and operational alerts to the right people.
 9. **Identity, RBAC & audit** — Supabase Auth + granular roles + immutable audit trail.
 
-**Recommended architecture in one paragraph.** Keep a single Next.js deployable (modular monolith). PostgreSQL (Supabase-managed or self-hosted) is the system of record; Drizzle ORM owns migrations and queries; Supabase Auth handles customers and staff identities with Row Level Security; a thin `services → repositories` layer isolates business logic from both Server Actions and Route Handlers; a Postgres-backed job queue runs background work so the system is host-agnostic; a provider abstraction wraps payment, SMS, AI, and messaging (Telegram/WhatsApp) vendors; pgvector powers assistant retrieval. No microservices, no separate API server, no premature worker fleet.
+**Recommended architecture in one paragraph.** Keep a single Next.js deployable (modular monolith). PostgreSQL (Supabase-managed or self-hosted) is the system of record; Drizzle ORM owns migrations and queries; Supabase Auth handles customers and staff identities with Row Level Security; a thin `services → repositories` layer isolates business logic from both Server Actions and Route Handlers; the Workflow SDK (Postgres World) runs durable background jobs so the system is host-agnostic; a provider abstraction wraps payment, SMS, AI, and messaging (Telegram/WhatsApp) vendors; pgvector powers assistant retrieval. No microservices, no separate API server, no premature worker fleet.
 
 **Why this shape.** The business is a single catalog + orders + content domain. Microservices would multiply infrastructure cost, latency, and deployment complexity with no current payoff. The monolith's module boundaries (catalog, commerce, content, ai, analytics) are enforced by folder and service contracts, so subsystems can be split out later if a concrete reason (e.g., a high-throughput ingestion worker) emerges.
 
@@ -45,7 +45,7 @@ Audited 2026-12-16. All statements below reflect what was actually inspected.
 |---|---|
 | Framework | Next.js **16.5.1** (App Router), React **19.3.1**, Turbopack, TypeScript strict |
 | Styling | Tailwind CSS **4.3.3** + `@tailwindcss/turbopack`, shadcn (`base-nova` style) with CSS variables |
-| UI primitives | `@base-ui/react` + `class-variance-authority` + `cn`; lucide-react icons |
+| UI primitives | `shadcn` + `class-variance-authority` + `cn`; lucide-react icons |
 | Font | Vazirmatn via `next/font/google` (RTL-ready Persian font) |
 | Theme | Accent `#e1a84a` (gold), primary `#1a1e2d` (navy), light background `#fbf9f9` |
 | Routes | Only `/` (`app/page.tsx`, `app/layout.tsx`, `app/globals.css`) |
@@ -208,7 +208,7 @@ Priority: **M** = must-have, **S** = should-have, **N** = nice-to-have, **F** = 
 - **Database:** PostgreSQL 15+ with `pgvector`. Supabase-managed preferred (auth, storage, RLS, realtime). Self-hosted Postgres is the fallback if Supabase availability/payment is a problem for the operator.
 - **Object storage:** S3-compatible (Supabase Storage or MinIO/ArvanCloud) for media and downloadable manuals.
 - **Search:** Phase 1 — Postgres `pg_trgm` + normalized search column + `tsvector`; scale path — Typesense/MeiliSearch as a sidecar.
-- **Background jobs:** Postgres-backed queue (`pg-boss`) with a worker; works on any host. Vercel Cron can trigger scheduled jobs only if Vercel is chosen.
+- **Background jobs:** Workflow SDK (`'use workflow'` / `'use step'`) with the Postgres World on self-hosted setups (worker started from `instrumentation.ts`) or Vercel Workflow on Vercel; `after()` for best-effort side effects. Works on any host; no separate queue service.
 - **Observability:** structured JSON logs, error tracking (Sentry or self-hosted equivalent), uptime checks. Metrics emitted to Postgres first; Prometheus/Grafana optional later.
 - **Messaging bridge:** a webhook-driven Telegram bot (Bot API) as a first-class integration; WhatsApp via an official Business Platform provider later. The bot is stateless — all routing and state live in Postgres.
 
@@ -331,7 +331,7 @@ Analytics, AI, and third-party failures must never break checkout: the commerce 
 |---|---|
 | `notifications` | outbound notifications (channel, recipient, template, status) |
 | `automation_rules` | event→action rules (trigger, condition, channels, recipients) |
-| `jobs` / `job_runs` | queue + execution history (pg-boss or own table) |
+| `jobs` / `job_runs` | queue + execution history (Workflow SDK runs; steps recorded by the SDK) |
 | `activity_logs` | immutable admin audit trail (actor, action, entity, before/after JSONB, ip, user_agent) |
 
 ### Domain: Messaging
@@ -613,6 +613,8 @@ A consistent envelope: `{ event_name, session_id, visitor_id, page_url, referrer
 Each phase is independently useful, excludes features that depend on later phases, and lists objectives, inclusions, exclusions, tasks, deliverables, acceptance criteria, risks, and effort. Effort is in **developer-weeks (DW)**; Solo = one developer, Team = 2 devs + part-time design/QA. Calendar time roughly equals DW for solo (with overhead) and ~0.5–0.6× DW for a parallel team.
 
 ### Phase 0 — Discovery & Architecture (Solo 2 DW · Team 1 DW)
+
+> **Status:** In progress — artifacts, decision log, schema v1, and CI live in [docs/phase-0/](./phase-0/README.md).
 
 - **Objectives:** lock architecture decisions; verify Next 16 specifics.
 - **Inclusions:** this document; DB schema v1; provider shortlists; environment design.
