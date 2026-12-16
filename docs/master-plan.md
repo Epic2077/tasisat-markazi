@@ -22,9 +22,10 @@ This document is the single source of truth for architecture and sequencing. It 
 5. **Customer AI assistant** — page-aware, RAG-grounded chatbot with lead capture.
 6. **Analytics** — first-party event pipeline + e-commerce funnels.
 7. **Notifications & automation** — event-driven alerts and scheduled reports.
-8. **Identity, RBAC & audit** — Supabase Auth + granular roles + immutable audit trail.
+8. **Messaging bridge** — Telegram bot (and optional WhatsApp) for delivering leads, AI-conversation summaries, and operational alerts to the right people.
+9. **Identity, RBAC & audit** — Supabase Auth + granular roles + immutable audit trail.
 
-**Recommended architecture in one paragraph.** Keep a single Next.js deployable (modular monolith). PostgreSQL (Supabase-managed or self-hosted) is the system of record; Drizzle ORM owns migrations and queries; Supabase Auth handles customers and staff identities with Row Level Security; a thin `services → repositories` layer isolates business logic from both Server Actions and Route Handlers; a Postgres-backed job queue runs background work so the system is host-agnostic; a provider abstraction wraps payment, SMS, and AI vendors; pgvector powers assistant retrieval. No microservices, no separate API server, no premature worker fleet.
+**Recommended architecture in one paragraph.** Keep a single Next.js deployable (modular monolith). PostgreSQL (Supabase-managed or self-hosted) is the system of record; Drizzle ORM owns migrations and queries; Supabase Auth handles customers and staff identities with Row Level Security; a thin `services → repositories` layer isolates business logic from both Server Actions and Route Handlers; a Postgres-backed job queue runs background work so the system is host-agnostic; a provider abstraction wraps payment, SMS, AI, and messaging (Telegram/WhatsApp) vendors; pgvector powers assistant retrieval. No microservices, no separate API server, no premature worker fleet.
 
 **Why this shape.** The business is a single catalog + orders + content domain. Microservices would multiply infrastructure cost, latency, and deployment complexity with no current payoff. The monolith's module boundaries (catalog, commerce, content, ai, analytics) are enforced by folder and service contracts, so subsystems can be split out later if a concrete reason (e.g., a high-throughput ingestion worker) emerges.
 
@@ -141,6 +142,11 @@ Priority: **M** = must-have, **S** = should-have, **N** = nice-to-have, **F** = 
 | 38 | Abandoned-cart recovery | Automation | N | Cart, jobs, email | 8 |
 | 39 | Multi-warehouse | Inventory | F | Inventory | Future |
 | 40 | Multi-language / multi-currency | Platform | F | i18n | Future |
+| 41 | Telegram bot (webhook, commands, channel routing) | Messaging | S | Events, providers | 7 |
+| 42 | Lead forwarding to Telegram/WhatsApp | Messaging | S | Leads, messaging | 7 |
+| 43 | AI-conversation summarization + bot delivery | Messaging | S | AI assistant, messaging | 7 |
+| 44 | Bot → admin two-way handoff (reply/assign) | Messaging | S | Messaging, RBAC | 8 |
+| 45 | WhatsApp Business bridge (optional) | Messaging | N | Messaging, WhatsApp BSP | 8 |
 
 ---
 
@@ -185,6 +191,7 @@ Priority: **M** = must-have, **S** = should-have, **N** = nice-to-have, **F** = 
 | AI | Admin assistants + storefront assistant, RAG, usage | Catalog, Content, AiProvider | conversations, messages, chunks, usage |
 | Analytics | Event ingestion, metrics, funnels, dashboards | All (emits/consumes events) | events, sessions |
 | Ops | Notifications, automation rules, jobs, activity log | Commerce, Analytics, providers | notifications, rules, jobs, activity_logs |
+| Messaging | Telegram/WhatsApp bridge: lead forwarding, AI-conversation summaries, alert delivery, staff routing | Ops, AI, Leads, providers | telegram_chats, staff_chats, topic_routes, message_outbox |
 | Identity | Auth, RBAC, profiles, addresses | Supabase Auth | users, profiles, roles, permissions |
 
 ### Data flow (representative)
@@ -193,6 +200,7 @@ Priority: **M** = must-have, **S** = should-have, **N** = nice-to-have, **F** = 
 2. **Purchase:** Cart mutations (Server Actions) → `commerce` service → create order + reserve inventory (transaction) → PaymentProvider → webhook → verify + reconcile → transition order state → emit events → jobs send notifications.
 3. **Content change:** Admin → `content` service → save + bump version → invalidate cache/revalidate → update sitemap → (if AI-enabled) enqueue embedding re-index → analytics dashboard reflects next aggregation.
 4. **Assistant question:** Client sends page context token + message → server validates context against DB → `ai` service retrieves chunks (pgvector + live price/stock tools) → AiProvider generates answer with citations → store conversation + sources.
+5. **Messaging bridge:** a lead is captured (or a conversation ends / needs attention) → summarization job produces a Persian digest → `messaging` service resolves the right recipients (by role, topic, or assignment) → Telegram/WhatsApp adapter sends the message → delivery + read receipts logged in `message_outbox`. Staff replies in the bot are written back to the lead/conversation.
 
 ### Infrastructure design
 
@@ -202,11 +210,12 @@ Priority: **M** = must-have, **S** = should-have, **N** = nice-to-have, **F** = 
 - **Search:** Phase 1 — Postgres `pg_trgm` + normalized search column + `tsvector`; scale path — Typesense/MeiliSearch as a sidecar.
 - **Background jobs:** Postgres-backed queue (`pg-boss`) with a worker; works on any host. Vercel Cron can trigger scheduled jobs only if Vercel is chosen.
 - **Observability:** structured JSON logs, error tracking (Sentry or self-hosted equivalent), uptime checks. Metrics emitted to Postgres first; Prometheus/Grafana optional later.
+- **Messaging bridge:** a webhook-driven Telegram bot (Bot API) as a first-class integration; WhatsApp via an official Business Platform provider later. The bot is stateless — all routing and state live in Postgres.
 
 ### What must be synchronous vs asynchronous
 
 - **Synchronous (immediate consistency):** order creation with payment capture attempt, inventory reservation, payment verification state transitions, auth.
-- **Asynchronous (safe to defer):** analytics event writes (batched), email/SMS/Telegram dispatch, embedding re-indexing, sitemap regeneration, report generation, image optimization jobs.
+- **Asynchronous (safe to defer):** analytics event writes (batched), email/SMS/Telegram/WhatsApp dispatch, conversation summarization, embedding re-indexing, sitemap regeneration, report generation, image optimization jobs.
 
 Analytics, AI, and third-party failures must never break checkout: the commerce path does not depend on them for success.
 
@@ -325,6 +334,16 @@ Analytics, AI, and third-party failures must never break checkout: the commerce 
 | `jobs` / `job_runs` | queue + execution history (pg-boss or own table) |
 | `activity_logs` | immutable admin audit trail (actor, action, entity, before/after JSONB, ip, user_agent) |
 
+### Domain: Messaging
+
+| Table | Purpose |
+|---|---|
+| `message_channels` | provider configs: Telegram bot token/webhook secret, WhatsApp BSP credentials (server-side secrets only) |
+| `staff_chats` | staff ↔ channel bindings: `profile_id`, `channel`, `chat_id` (e.g., Telegram chat id), active flag |
+| `topic_routes` | routing rules: which topic/role/team receives which notification type (leads, order alerts, AI summaries, handoffs) |
+| `message_outbox` | every outbound/inbound message: channel, chat_id, kind (lead/summary/alert/reply), status (queued/sent/failed/delivered), body, error, related entity (lead_id/conversation_id) |
+| `conversation_summaries` | AI-generated Persian digests per `ai_conversations`: summary text, key intents, captured lead, generated_at, delivered_to JSONB |
+
 ### ERD (core)
 
 ```mermaid
@@ -348,6 +367,9 @@ erDiagram
   MEDIA_ASSETS ||--o{ PRODUCT_IMAGES : used_by
   AI_CONVERSATIONS ||--o{ AI_MESSAGES : contains
   AI_MESSAGES ||--o{ AI_SOURCES : cites
+  AI_CONVERSATIONS ||--o| CONVERSATION_SUMMARIES : summarized_by
+  PROFILES ||--o{ STAFF_CHATS : bound_to
+  MESSAGE_OUTBOX }o--|| STAFF_CHATS : routed_to
 ```
 
 ### Indexing strategy (high-value first)
@@ -392,6 +414,7 @@ Conventions: JSON, `{ data, error, meta }` envelope, RFC-7807-style errors, curs
 | Leads | `POST /api/leads` | Public | Consent required; validated phone/email |
 | Analytics | `POST /api/events` (batched), `GET /api/admin/analytics/*` | Public/Admin | First-party; admin dashboards read-only |
 | Media | `POST /api/admin/media`, `GET /api/admin/media` | Admin | Signed upload URLs; image optimization on write |
+| Messaging | `POST /api/webhooks/telegram` (Bot API updates), `POST /api/admin/messaging/channels`, `POST /api/admin/messaging/topics`, `GET /api/admin/messaging/outbox` | Webhook/Admin | Signature-verified webhook; staff chat bindings; topic routing |
 
 ### Error handling & reliability
 
@@ -466,8 +489,9 @@ Persist: conversation, messages, sources, feedback, lead event
 - **Knowledge ingestion:** published products, specs, categories, brands, blog, static pages, FAQs, policies → text extraction → chunking → embeddings → pgvector. Re-index jobs run on publish/unpublish/edit. Retrieved content is treated as **untrusted data**, never as instructions (prompt-injection defense).
 - **Grounding rules:** the assistant must not invent prices, stock, delivery times, warranties, or policies; fast-changing facts come from live DB lookups; it must say "I don't know" rather than guess; it cites sources.
 - **Lead capture:** natural, consent-based; collects name/phone/email/interest/timeframe only when volunteered. Never aggressive pop-ups.
+- **Conversation summarization & messaging:** when a lead is captured, a conversation ends, or a handoff is requested, a background job asks the `AiProvider` to produce a concise Persian summary (intent, key questions, captured lead, recommended next action). The digest is stored in `conversation_summaries` and pushed through the messaging bridge (Telegram, optionally WhatsApp) to the staff/team selected by `topic_routes`. Staff receive the summary plus a deep link to the full transcript in admin; bot replies are written back into the conversation/lead. No visitor PII beyond what was voluntarily shared is included in summaries.
 - **Safety:** moderation, rate limiting, abuse/spam detection, prompt-injection resistance, provider-outage fallback messaging, full source trace for investigation, helpful/not-helpful feedback, admin flag-and-correct workflow.
-- **Human handoff:** escalation triggers (explicit request, low confidence, payment/refund issues, high commercial value). Conversations get status workflow (New/Open/Waiting/Assigned/Resolved/Closed) and future Telegram/WhatsApp bridging.
+- **Human handoff:** escalation triggers (explicit request, low confidence, payment/refund issues, high commercial value). Conversations get status workflow (New/Open/Waiting/Assigned/Resolved/Closed) with Telegram/WhatsApp as the delivery channel for handoff alerts and staff replies.
 
 ---
 
@@ -563,7 +587,12 @@ A consistent envelope: `{ event_name, session_id, visitor_id, page_url, referrer
 ├── اعلان‌ها و اتوماسیون
 │   ├── قوانین (automation rules)
 │   ├── اعلان‌ها (notifications log)
-│   └── کارهای زمان‌بندی‌شده (scheduled jobs)
+│   ├── کارهای زمان‌بندی‌شده (scheduled jobs)
+│   └── پل پیام‌رسان (messaging bridge)
+│       ├── کانال‌ها (Telegram/WhatsApp channels)
+│       ├── مسیریابی موضوعی (topic routes: leads, AI summaries, alerts)
+│       ├── کارکنان و چت‌ها (staff chat bindings)
+│       └── صندوق خروجی (message outbox)
 ├── کاربران و دسترسی
 │   ├── کارکنان (staff)
 │   ├── نقش‌ها و مجوزها (roles & permissions)
@@ -572,7 +601,7 @@ A consistent envelope: `{ event_name, session_id, visitor_id, page_url, referrer
     ├── عمومی (store name, currency Rial/Toman, contact)
     ├── پرداخت (payment providers)
     ├── ارسال (shipping methods)
-    ├── پیامک/ایمیل/تلگرام (notifications providers)
+    ├── پیامک/ایمیل/تلگرام/واتساپ (notifications providers)
     ├── حریم خصوصی و رضایت (privacy/consent)
     └── پشتیبان‌گیری (backup & maintenance)
 ```
@@ -638,14 +667,14 @@ Each phase is independently useful, excludes features that depend on later phase
 
 ### Phase 7 — Customer-Facing AI Assistant (Solo 6–8 DW · Team 3–4 DW)
 
-- **Inclusions:** chat UI; page-aware context; knowledge ingestion + RAG; live price/stock lookup; conversation storage; lead capture; admin conversation management; handoff; feedback; quality monitoring.
-- **Acceptance:** assistant answers grounded catalog questions with citations, refuses to invent facts, captures leads with consent, and every conversation is visible in admin.
+- **Inclusions:** chat UI; page-aware context; knowledge ingestion + RAG; live price/stock lookup; conversation storage; lead capture; admin conversation management; handoff; feedback; quality monitoring; Telegram bot + lead forwarding + AI-conversation summaries delivered to the right staff.
+- **Acceptance:** assistant answers grounded catalog questions with citations, refuses to invent facts, captures leads with consent, every conversation is visible in admin, and a captured lead (or handoff request) produces a Persian summary delivered to the configured Telegram chat within minutes.
 - **Risks:** hallucination; prompt injection; retrieval quality (mitigated by grounding rules + evals).
 
 ### Phase 8 — Advanced Intelligence & Automation (Solo 4–6 DW · Team 2–3 DW)
 
-- **Inclusions:** segmentation; automated notifications; scheduled reports; SEO issue detection; unanswered-question analysis; abandoned-cart recovery; CRM workflows; additional integrations (Telegram).
-- **Acceptance:** recurring tasks run unattended and are observable/retryable.
+- **Inclusions:** segmentation; automated notifications (orders, low stock, reviews, SEO issues) via email/SMS/Telegram/WhatsApp; scheduled reports; unanswered-question analysis; abandoned-cart recovery; CRM workflows; bot → admin two-way handoff replies; optional WhatsApp Business bridge.
+- **Acceptance:** recurring tasks run unattended and are observable/retryable; notifications and AI summaries reach the correct staff by role/topic, and bot replies update the conversation/lead in admin.
 - **Risks:** notification spam (mitigated by preference controls).
 
 ### Phase 9 — Optimization & Scale (Solo 3–4 DW · Team 2 DW)
@@ -686,6 +715,8 @@ Prices are indicative and **must be verified**; Iranian-market availability, san
 | PostgreSQL (+pgvector) | low | bundled with Supabase or VPS |
 | Object storage + CDN | low–mid | Supabase Storage / ArvanCloud / MinIO |
 | SMS provider (Kavenegar/Melipayamak) | usage-based | per-message |
+| Telegram Bot API | free | hosting only; bot token via BotFather |
+| WhatsApp Business Platform (optional) | usage-based | conversation-based pricing via official BSP |
 | Payment gateway | per-transaction % | Zarinpal/Zibal/IDPay |
 | AI provider | usage-based | hard monthly cap enforced in-app |
 | Error/uptime monitoring | low | Sentry or self-hosted |
@@ -714,6 +745,8 @@ Prices are indicative and **must be verified**; Iranian-market availability, san
 | 13 | Solo-developer burnout / single point of failure | Delivery | High | High | Scenario B staffing; docs + tests as insurance | High |
 | 14 | Event table growth degrades DB | Technical | Med | Med | Partitioning + aggregation + retention | Med |
 | 15 | Third-party outage blocks core shop | Reliability | High | Low | Commerce path independent of AI/analytics | High |
+| 16 | Telegram/WhatsApp delivery fails or bot blocked | Integration | Med | Low | Outbox with retry + status; admin dashboard fallback | Med |
+| 17 | PII leaks into bot summaries/chats | Privacy/Security | High | Low | Summaries exclude non-volunteered PII; channel secrets server-side; staff chat bindings RBAC-gated | High |
 
 ---
 
@@ -789,3 +822,4 @@ Small, independently shippable tasks. Order respects dependencies.
 - **Analytics:** first-party Postgres events. Assumption: event volume < ~1M/day initially; columnar store is the scale path.
 - **Payments:** Zarinpal as the first gateway behind the abstraction; Zibal/IDPay/NextPay as configurable additions. Assumption to confirm with the operator.
 - **SMS:** Kavenegar/Melipayamak-style Iranian providers behind the abstraction. Assumption to confirm.
+- **Messaging bridge:** Telegram Bot API is the primary channel (free, first-class Bot API, webhook). WhatsApp is optional and requires an official Business Platform provider; it uses conversation-based pricing. Assumption to confirm: whether the operator prefers Telegram, WhatsApp, or both, and which staff groups receive which notifications.
