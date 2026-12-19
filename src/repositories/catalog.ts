@@ -65,6 +65,7 @@ export type ProductListRow = {
   sku: string;
   shortDescription: string | null;
   brandName: string | null;
+  brandSlug: string | null;
   priceRial: number | null;
   compareAtRial: number | null;
   onHand: number | null;
@@ -137,6 +138,7 @@ function productListSelect() {
       sku: products.sku,
       shortDescription: products.shortDescription,
       brandName: brands.name,
+      brandSlug: brands.slug,
       priceRial: productVariants.priceRial,
       compareAtRial: productVariants.compareAtRial,
       onHand: inventory.onHand,
@@ -325,6 +327,13 @@ export type FilterAttributeRow = {
 export async function getCategoryFilterAttributes(
   categoryId: string,
 ): Promise<FilterAttributeRow[]> {
+  return getFilterAttributesForCategories([categoryId]);
+}
+
+export async function getFilterAttributesForCategories(
+  categoryIds: string[],
+): Promise<FilterAttributeRow[]> {
+  if (categoryIds.length === 0) return [];
   const db = getDb();
   const attrRows = await db
     .select({
@@ -337,14 +346,24 @@ export async function getCategoryFilterAttributes(
     .innerJoin(attributes, eq(categoryAttributes.attributeId, attributes.id))
     .where(
       and(
-        eq(categoryAttributes.categoryId, categoryId),
+        inArray(categoryAttributes.categoryId, categoryIds),
         eq(categoryAttributes.isFilterable, true),
         eq(attributes.type, "select"),
       ),
     )
     .orderBy(asc(categoryAttributes.sortOrder), asc(attributes.name));
 
-  if (attrRows.length === 0) return [];
+  const uniqueAttrs = new Map<string, (typeof attrRows)[number]>();
+  for (const attr of attrRows) {
+    const existing = uniqueAttrs.get(attr.id);
+    if (!existing || attr.sortOrder < existing.sortOrder) {
+      uniqueAttrs.set(attr.id, attr);
+    }
+  }
+  const sortedAttrs = [...uniqueAttrs.values()].sort(
+    (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, "fa"),
+  );
+  if (sortedAttrs.length === 0) return [];
 
   const optionRows = await db
     .select({
@@ -356,7 +375,7 @@ export async function getCategoryFilterAttributes(
     .where(
       inArray(
         attributeOptions.attributeId,
-        attrRows.map((a) => a.id),
+        sortedAttrs.map((a) => a.id),
       ),
     )
     .orderBy(asc(attributeOptions.sortOrder), asc(attributeOptions.value));
@@ -368,10 +387,60 @@ export async function getCategoryFilterAttributes(
     optionsByAttr.set(option.attributeId, list);
   }
 
-  return attrRows.map((attr) => ({
+  return sortedAttrs.map((attr) => ({
     ...attr,
     options: optionsByAttr.get(attr.id) ?? [],
   }));
+}
+
+export type BrandRow = {
+  id: string;
+  slug: string;
+  name: string;
+  logoKey: string | null;
+  updatedAt: Date;
+};
+
+export async function findBrandBySlug(slug: string): Promise<BrandRow | null> {
+  const [row] = await getDb()
+    .select({
+      id: brands.id,
+      slug: brands.slug,
+      name: brands.name,
+      logoKey: mediaAssets.key,
+      updatedAt: brands.updatedAt,
+    })
+    .from(brands)
+    .leftJoin(mediaAssets, eq(brands.logoId, mediaAssets.id))
+    .where(and(eq(brands.slug, slug), isNull(brands.deletedAt)))
+    .limit(1);
+  return row ?? null;
+}
+
+/** Published categories containing at least one published product of the brand. */
+export async function getBrandCategories(
+  brandId: string,
+): Promise<{ id: string; slug: string; name: string }[]> {
+  const rows = await getDb()
+    .selectDistinct({
+      id: categories.id,
+      slug: categories.slug,
+      name: categories.name,
+      sortOrder: categories.sortOrder,
+    })
+    .from(categories)
+    .innerJoin(productCategories, eq(productCategories.categoryId, categories.id))
+    .innerJoin(
+      products,
+      and(
+        eq(productCategories.productId, products.id),
+        eq(products.brandId, brandId),
+        publishedProductsCondition(),
+      ),
+    )
+    .where(and(eq(categories.status, "published"), isNull(categories.deletedAt)))
+    .orderBy(asc(categories.sortOrder), asc(categories.name));
+  return rows.map(({ id, slug, name }) => ({ id, slug, name }));
 }
 
 export async function getBrandsInCategories(

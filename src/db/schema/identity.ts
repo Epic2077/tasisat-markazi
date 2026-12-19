@@ -17,6 +17,7 @@ export const profiles = pgTable("profiles", {
   phone: text("phone").unique(),
   email: text("email"),
   fullName: text("full_name"),
+  passwordHash: text("password_hash"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

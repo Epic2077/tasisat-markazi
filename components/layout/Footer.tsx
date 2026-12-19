@@ -3,11 +3,29 @@ import { Clock, ShieldCheck, Truck } from "lucide-react";
 import { siteConfig } from "@/src/lib/site";
 import { toPersianDigits } from "@/src/lib/persian";
 import type { NavCategory } from "@/src/services/catalog";
+import type { MenuLink } from "@/src/services/content";
+import type { AppRoute } from "@/src/lib/routes";
 
-export default function Footer({ categories }: { categories: NavCategory[] }) {
+const DEFAULT_LINKS: MenuLink[] = [
+  { id: "home", label: "صفحه اصلی", href: "/" },
+  { id: "products", label: "همه محصولات", href: "/products" },
+  { id: "offers", label: "پیشنهاد ویژه", href: "/offers" },
+  { id: "blog", label: "مجله و راهنما", href: "/blog" },
+  { id: "about", label: "درباره ما", href: "/about" },
+  { id: "contact", label: "تماس با ما", href: "/contact" },
+];
+
+export default function Footer({
+  categories,
+  links = DEFAULT_LINKS,
+}: {
+  categories: NavCategory[];
+  links?: MenuLink[];
+}) {
+  const resolvedLinks = links.length > 0 ? links : DEFAULT_LINKS;
   return (
     <footer className="mt-16 bg-secondary-foreground text-secondary">
-      <div className="mx-auto grid max-w-7xl gap-8 px-4 py-10 text-sm md:grid-cols-4">
+      <div className="mx-auto grid max-w-7xl gap-8 px-4 py-10 text-sm sm:grid-cols-2 md:grid-cols-4">
         <div className="space-y-3">
           <h2 className="text-lg font-bold text-white">{siteConfig.name}</h2>
           <p className="leading-6 text-secondary/80">{siteConfig.description}</p>
@@ -22,12 +40,13 @@ export default function Footer({ categories }: { categories: NavCategory[] }) {
         <div>
           <h3 className="mb-3 font-bold text-white">دسترسی سریع</h3>
           <ul className="space-y-2 text-secondary/80">
-            <li><Link href="/" className="hover:text-accent">صفحه اصلی</Link></li>
-            <li><Link href="/products" className="hover:text-accent">همه محصولات</Link></li>
-            <li><Link href="/offers" className="hover:text-accent">پیشنهاد ویژه</Link></li>
-            <li><Link href="/blog" className="hover:text-accent">مجله و راهنما</Link></li>
-            <li><Link href="/about" className="hover:text-accent">درباره ما</Link></li>
-            <li><Link href="/contact" className="hover:text-accent">تماس با ما</Link></li>
+            {resolvedLinks.map((link) => (
+              <li key={link.id}>
+                <Link href={link.href as AppRoute} className="hover:text-accent">
+                  {link.label}
+                </Link>
+              </li>
+            ))}
           </ul>
         </div>
 

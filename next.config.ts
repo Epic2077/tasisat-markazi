@@ -5,6 +5,14 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   typedRoutes: true,
+  images: {
+    remotePatterns: [
+      {
+        protocol: "https",
+        hostname: "tasisatmarkazi.ir",
+      },
+    ],
+  },
   turbopack: {
     rules: {
       "*.css": {

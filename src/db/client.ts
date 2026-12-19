@@ -17,7 +17,10 @@ function createPool(): Pool {
       "DATABASE_URL is not set. Copy .env.example to .env.local and point it at Postgres.",
     );
   }
-  return new Pool({ connectionString, max: 10 });
+  // Static generation runs many parallel workers; keep connections per worker
+  // low so the total stays within small Postgres/Supabase connection limits.
+  const max = process.env.NEXT_PHASE === "phase-production-build" ? 2 : 10;
+  return new Pool({ connectionString, max });
 }
 
 export function getDb(): Database {

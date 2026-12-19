@@ -1,31 +1,28 @@
 /**
- * Catalog seed for Tasisat Markazi (Phase 1).
+ * Catalog import for Tasisat Markazi.
  *
- * Usage: npm run db:seed
- * Idempotent: truncates catalog tables and re-inserts the seed dataset.
+ * Usage: npm run db:seed [-- path/to/product.sql]
+ * Reads the scraped product.sql export and loads its products, categories and
+ * brands into the application catalog schema.
+ * Idempotent: truncates catalog tables and re-inserts the dataset.
  * Refuses to run in production unless SEED_FORCE=1.
  */
-import { existsSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { sql } from "drizzle-orm";
 import { closeDb, getDb } from "../src/db/client";
 import {
-  attributeOptions,
-  attributes,
   brands,
   categories,
-  categoryAttributes,
   inventory,
   inventoryMovements,
   mediaAssets,
-  productAttributeValues,
   productCategories,
-  productFaqs,
   productImages,
   productRelations,
   productVariants,
   products,
-  seoMeta,
 } from "../src/db/schema";
 import { normalizePersian } from "../src/lib/persian";
 
@@ -33,878 +30,718 @@ if (!process.env.DATABASE_URL && existsSync(".env.local")) {
   process.loadEnvFile(".env.local");
 }
 
-if (process.env.NODE_ENV === "production" && process.env.SEED_FORCE !== "1") {
-  throw new Error("Refusing to seed production. Set SEED_FORCE=1 to override.");
+type SqlValue = string | number | null;
+
+type InsertStatement = {
+  table: string;
+  columns: string[];
+  rows: SqlValue[][];
+};
+
+function parseInsertStatements(input: string): InsertStatement[] {
+  const statements: InsertStatement[] = [];
+  let cursor = 0;
+  const n = input.length;
+
+  while (cursor < n) {
+    const start = input.indexOf('INSERT INTO "', cursor);
+    if (start === -1) break;
+
+    let p = start + 'INSERT INTO "'.length;
+    const tableEnd = input.indexOf('"', p);
+    const table = input.slice(p, tableEnd);
+
+    const colsStart = input.indexOf("(", tableEnd);
+    const colsEnd = input.indexOf(")", colsStart);
+    const columns = input
+      .slice(colsStart + 1, colsEnd)
+      .split(",")
+      .map((column) => column.trim().replace(/^"|"$/g, ""));
+
+    p = input.indexOf("VALUES", colsEnd) + "VALUES".length;
+    const rows: SqlValue[][] = [];
+
+    while (p < n) {
+      while (p < n && /[\s,]/.test(input[p])) p += 1;
+      if (input[p] === ";") {
+        p += 1;
+        break;
+      }
+      if (input[p] !== "(") break;
+      p += 1;
+
+      const row: SqlValue[] = [];
+      while (p < n) {
+        while (p < n && /\s/.test(input[p])) p += 1;
+
+        if (input[p] === "'") {
+          p += 1;
+          let value = "";
+          while (p < n) {
+            if (input[p] === "'") {
+              if (input[p + 1] === "'") {
+                value += "'";
+                p += 2;
+              } else {
+                p += 1;
+                break;
+              }
+            } else {
+              value += input[p];
+              p += 1;
+            }
+          }
+          row.push(value);
+        } else if (input.slice(p, p + 4).toUpperCase() === "NULL") {
+          row.push(null);
+          p += 4;
+        } else {
+          const valueStart = p;
+          while (p < n && input[p] !== "," && input[p] !== ")") p += 1;
+          const token = input.slice(valueStart, p).trim();
+          const asNumber = Number(token);
+          row.push(token !== "" && Number.isFinite(asNumber) ? asNumber : token);
+        }
+
+        while (p < n && /\s/.test(input[p])) p += 1;
+        if (input[p] === ",") {
+          p += 1;
+          continue;
+        }
+        if (input[p] === ")") {
+          p += 1;
+          break;
+        }
+      }
+      rows.push(row);
+    }
+
+    statements.push({ table, columns, rows });
+    cursor = p;
+  }
+
+  return statements;
 }
 
-type AttrSeed = {
-  code: string;
-  name: string;
-  type: "select" | "number" | "text";
-  unit?: string;
-  options?: string[];
-};
+function rowGetter(columns: string[]) {
+  const index = new Map(columns.map((column, i) => [column, i]));
+  return (row: SqlValue[], name: string): SqlValue => {
+    const at = index.get(name);
+    return at === undefined ? null : (row[at] ?? null);
+  };
+}
 
-const ATTRIBUTES: AttrSeed[] = [
-  { code: "heating_tech", name: "نوع گرمایش", type: "select", options: ["گازی", "برقی", "هیبریدی"] },
-  { code: "heating_power", name: "توان گرمایشی", type: "number", unit: "وات" },
-  { code: "room_coverage", name: "پوشش‌دهی", type: "number", unit: "متر مربع" },
-  { code: "energy_class", name: "رده انرژی", type: "select", options: ["A", "A+", "A++", "B"] },
-  { code: "cooling_capacity", name: "ظرفیت سرمایشی", type: "number", unit: "BTU" },
-  { code: "airflow", name: "شدت جریان هوا", type: "number", unit: "مترمکعب بر ساعت" },
-  { code: "water_tank", name: "ظرفیت مخزن آب", type: "number", unit: "لیتر" },
-  { code: "panel_type", name: "نوع نصب", type: "select", options: ["دیواری", "زمینی", "کانالی"] },
-  { code: "heating_capacity_kw", name: "توان حرارتی", type: "number", unit: "کیلووات" },
-  { code: "radiator_type", name: "نوع رادیاتور", type: "select", options: ["پنلی", "آلومینیومی", "فولادی"] },
-  { code: "towel_type", name: "نوع حوله خشک‌کن", type: "select", options: ["برقی", "آبی"] },
-  { code: "power_consumption", name: "توان مصرفی", type: "number", unit: "وات" },
-  { code: "warranty", name: "گارانتی", type: "select", options: ["۱۲ ماه", "۲۴ ماه", "۳۶ ماه"] },
-];
+function cleanText(value: SqlValue): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
 
-type CategorySeed = {
-  slug: string;
-  name: string;
-  description: string;
-  imageKey: string;
-  sortOrder: number;
-  parent?: string; // parent category slug for subcategories
-  filterable: string[]; // attribute codes exposed as filters
-  specs: string[]; // attribute codes shown as specs on products
-};
+function makeShortDescription(text: string | null): string | null {
+  if (!text) return null;
+  if (text.length <= 180) return text;
+  const slice = text.slice(0, 180);
+  const lastSpace = slice.lastIndexOf(" ");
+  return `${slice.slice(0, lastSpace > 120 ? lastSpace : 180).trim()}…`;
+}
 
-const CATEGORIES: CategorySeed[] = [
-  {
-    slug: "heaters",
-    name: "بخاری ها",
-    description:
-      "بخاری گازی و برقی برای گرمایش مطبوع خانه در فصل سرد سال؛ از بخاری‌های دودکشی پرقدرت برای فضاهای بزرگ تا بخاری‌های پنلی کم‌مصرف برای اتاق‌های کوچک.",
-    imageKey: "/images/heater.png",
-    sortOrder: 1,
-    filterable: ["heating_tech", "energy_class", "warranty"],
-    specs: ["heating_tech", "heating_power", "room_coverage", "energy_class", "warranty"],
-  },
-  {
-    slug: "air-coolers",
-    name: "کولر آبی",
-    description:
-      "کولرهای آبی سلولزی و کم‌مصرف با بازدهی بالا و مصرف برق پایین؛ گزینه‌ای اقتصادی و مطمئن برای خنک‌سازی خانه در تابستان.",
-    imageKey: "/images/air-cooler.webp",
-    sortOrder: 2,
-    filterable: ["energy_class", "warranty"],
-    specs: ["airflow", "water_tank", "energy_class", "warranty"],
-  },
-  {
-    slug: "split-ac",
-    name: "اسپیلت",
-    description:
-      "اسپیلت‌های دیواری اینورتر با رده انرژی A++ و عملکرد کم‌صدا؛ سرمایش و گرمایش سریع برای اتاق‌ها و سالن‌ها.",
-    imageKey: "/images/split.png",
-    sortOrder: 3,
-    filterable: ["panel_type", "energy_class", "warranty"],
-    specs: ["cooling_capacity", "panel_type", "energy_class", "warranty"],
-  },
-  {
-    slug: "boilers",
-    name: "پکیج",
-    description:
-      "پکیج‌های شوفاژ دیواری با راندمان بالا برای تأمین هم‌زمان آب گرم مصرفی و گرمایش ساختمان.",
-    imageKey: "/images/boiler.png",
-    sortOrder: 4,
-    filterable: ["panel_type", "energy_class", "warranty"],
-    specs: ["heating_capacity_kw", "panel_type", "energy_class", "warranty"],
-  },
-  {
-    slug: "radiators",
-    name: "رادیاتور",
-    description:
-      "رادیاتورهای پنلی و آلومینیومی با تبادل حرارتی بالا و نصب آسان؛ مناسب برای سیستم‌های شوفاژ مرکزی.",
-    imageKey: "/images/radiator.png",
-    sortOrder: 5,
-    filterable: ["radiator_type", "warranty"],
-    specs: ["radiator_type", "heating_power", "warranty"],
-  },
-  {
-    slug: "towel-warmers",
-    name: "حوله خشک کن",
-    description:
-      "حوله خشک‌کن‌های برقی و آبی برای گرمای مطبوع سرویس بهداشتی و خشک‌کردن سریع حوله و لباس.",
-    imageKey: "/images/towel-radiator.png",
-    sortOrder: 6,
-    filterable: ["towel_type", "warranty"],
-    specs: ["towel_type", "power_consumption", "warranty"],
-  },
+function cleanBrandName(raw: string): string {
+  const primary = raw.split("|")[0].trim();
+  const cleaned = primary
+    .replace(/^خرید محصولات\s+/, "")
+    .replace(/\s+با بهترین قیمت.*$/, "")
+    .trim();
+  return cleaned || primary || raw.trim();
+}
 
-  // ---------- Subcategories ----------
-  {
-    slug: "gas-heaters",
-    name: "بخاری گازی",
-    description: "بخاری‌های دودکشی با توان گرمایش بالا برای فضاهای بزرگ.",
-    imageKey: "/images/heater.png",
-    sortOrder: 1,
-    parent: "heaters",
-    filterable: ["energy_class", "warranty"],
-    specs: ["heating_tech", "heating_power", "room_coverage", "energy_class", "warranty"],
-  },
-  {
-    slug: "electric-heaters",
-    name: "بخاری برقی و پنلی",
-    description: "بخاری‌های برقی و پنلی کم‌مصرف، بی‌صدا و بدون نیاز به دودکش.",
-    imageKey: "/images/heater.png",
-    sortOrder: 2,
-    parent: "heaters",
-    filterable: ["energy_class", "warranty"],
-    specs: ["heating_tech", "heating_power", "room_coverage", "energy_class", "warranty"],
-  },
-  {
-    slug: "cellulose-coolers",
-    name: "کولر آبی سلولزی",
-    description: "کولرهای آبی با پوشال سلولزی و راندمان سرمایش بالا.",
-    imageKey: "/images/air-cooler.webp",
-    sortOrder: 1,
-    parent: "air-coolers",
-    filterable: ["energy_class", "warranty"],
-    specs: ["airflow", "water_tank", "energy_class", "warranty"],
-  },
-  {
-    slug: "low-power-coolers",
-    name: "کولر آبی کم‌مصرف",
-    description: "کولرهای آبی اینورتر با مصرف برق پایین برای فضاهای کوچک.",
-    imageKey: "/images/air-cooler.webp",
-    sortOrder: 2,
-    parent: "air-coolers",
-    filterable: ["energy_class", "warranty"],
-    specs: ["airflow", "water_tank", "energy_class", "warranty"],
-  },
-  {
-    slug: "wall-split",
-    name: "اسپیلت دیواری",
-    description: "اسپیلت‌های دیواری اینورتر با سرمایش و گرمایش سریع.",
-    imageKey: "/images/split.png",
-    sortOrder: 1,
-    parent: "split-ac",
-    filterable: ["panel_type", "energy_class", "warranty"],
-    specs: ["cooling_capacity", "panel_type", "energy_class", "warranty"],
-  },
-  {
-    slug: "smart-split",
-    name: "اسپیلت هوشمند",
-    description: "اسپیلت‌های دارای کنترل از طریق اپلیکیشن موبایل.",
-    imageKey: "/images/split.png",
-    sortOrder: 2,
-    parent: "split-ac",
-    filterable: ["panel_type", "energy_class", "warranty"],
-    specs: ["cooling_capacity", "panel_type", "energy_class", "warranty"],
-  },
-  {
-    slug: "panel-radiators",
-    name: "رادیاتور پنلی",
-    description: "رادیاتورهای پنلی فولادی با تبادل حرارتی بالا.",
-    imageKey: "/images/radiator.png",
-    sortOrder: 1,
-    parent: "radiators",
-    filterable: ["warranty"],
-    specs: ["radiator_type", "heating_power", "warranty"],
-  },
-  {
-    slug: "aluminum-radiators",
-    name: "رادیاتور آلومینیومی",
-    description: "رادیاتورهای آلومینیومی سبک با گرمایش سریع.",
-    imageKey: "/images/radiator.png",
-    sortOrder: 2,
-    parent: "radiators",
-    filterable: ["warranty"],
-    specs: ["radiator_type", "heating_power", "warranty"],
-  },
-  {
-    slug: "electric-towel-warmers",
-    name: "حوله خشک‌کن برقی",
-    description: "حوله خشک‌کن‌های برقی با ترموستات و نصب دیواری.",
-    imageKey: "/images/towel-radiator.png",
-    sortOrder: 1,
-    parent: "towel-warmers",
-    filterable: ["warranty"],
-    specs: ["towel_type", "power_consumption", "warranty"],
-  },
-  {
-    slug: "water-towel-warmers",
-    name: "حوله خشک‌کن آبی",
-    description: "حوله خشک‌کن‌های متصل به سیستم شوفاژ، بدون مصرف برق.",
-    imageKey: "/images/towel-radiator.png",
-    sortOrder: 2,
-    parent: "towel-warmers",
-    filterable: ["warranty"],
-    specs: ["towel_type", "warranty"],
-  },
-];
+function asciiSlug(value: string): string | null {
+  const slug = value
+    .toLowerCase()
+    .match(/[a-z0-9]+/g)
+    ?.join("-");
+  return slug && slug.length > 0 ? slug : null;
+}
 
-const BRANDS = [
-  { slug: "botan", name: "بوتان" },
-  { slug: "snowa", name: "اسنوا" },
-  { slug: "iran-radiator", name: "ایران رادیاتور" },
-  { slug: "akhwan", name: "اخوان" },
-  { slug: "pars-khazar", name: "پارس خزر" },
-];
+function mimeTypeForUrl(url: string): string {
+  let pathname = url;
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    // keep the raw value
+  }
+  const ext = pathname.split(".").pop()?.toLowerCase() ?? "";
+  if (ext === "png") return "image/png";
+  if (ext === "webp") return "image/webp";
+  if (ext === "gif") return "image/gif";
+  return "image/jpeg";
+}
 
-type VariantSeed = {
-  sku: string;
-  priceToman: number;
-  compareAtToman?: number;
-  stock: number;
-  lowStockThreshold?: number;
-  attributes?: Record<string, string>;
-};
+function productSlugFromUrl(canonicalUrl: string): string {
+  const stripped = canonicalUrl.replace(/\/+$/, "");
+  const segment = stripped.slice(stripped.lastIndexOf("/") + 1);
+  try {
+    return decodeURIComponent(segment).trim();
+  } catch {
+    return segment.trim();
+  }
+}
 
-type ProductSeed = {
-  slug: string;
-  sku: string;
-  name: string;
-  brand: string;
-  category: string;
-  priceToman: number;
-  compareAtToman?: number;
-  stock: number;
-  lowStockThreshold?: number;
-  imageKey: string;
-  shortDescription: string;
-  longDescription: string;
-  warrantyInfo: string;
-  shippingInfo?: string;
-  specs: Record<string, string | number>;
-  variants?: VariantSeed[];
-  faqs?: { question: string; answer: string }[];
-};
-
-const DEFAULT_SHIPPING = "ارسال به سراسر کشور؛ تهران ۲۴ تا ۴۸ ساعته و شهرستان‌ها ۲ تا ۴ روز کاری.";
-
-const PRODUCTS: ProductSeed[] = [
-  // ---------- بخاری ها ----------
-  {
-    slug: "botan-gas-heater-6000",
-    sku: "BOT-GH-6000",
-    name: "بخاری گازی دودکشی بوتان مدل ۶۰۰۰",
-    brand: "botan",
-    category: "gas-heaters",
-    priceToman: 14_800_000,
-    compareAtToman: 16_500_000,
-    stock: 12,
-    imageKey: "/images/heater.png",
-    shortDescription: "بخاری گازی دودکشی با توان ۶۰۰۰ وات و پوشش‌دهی تا ۹۰ متر مربع، مناسب فضاهای بزرگ.",
-    longDescription:
-      "بخاری گازی دودکشی بوتان مدل ۶۰۰۰ با مشعل باکیفیت و بدنه مقاوم، گرمای یکنواخت و مطمئنی را برای فضاهای بزرگ فراهم می‌کند. ترموستات قابل تنظیم، مصرف بهینه گاز و طراحی ایمن با دودکش استاندارد از ویژگی‌های این مدل است.",
-    warrantyInfo: "۲۴ ماه گارانتی شرکتی و خدمات پس از فروش سراسری",
-    specs: { heating_tech: "گازی", heating_power: 6000, room_coverage: 90, energy_class: "B", warranty: "۲۴ ماه" },
-    faqs: [
-      {
-        question: "این بخاری برای چه متراژی مناسب است؟",
-        answer: "این مدل برای فضاهای تا ۹۰ متر مربع با ارتفاع سقف معمولی مناسب است.",
-      },
-      {
-        question: "آیا نصب بخاری دودکشی نیاز به تأییدیه دارد؟",
-        answer: "بله، نصب بخاری دودکشی باید توسط نصاب مجاز و با دودکش استاندارد انجام شود.",
-      },
-    ],
-  },
-  {
-    slug: "akhwan-electric-heater-2000",
-    sku: "AKH-EH-2000",
-    name: "بخاری برقی اخوان مدل HE-2000",
-    brand: "akhwan",
-    category: "electric-heaters",
-    priceToman: 4_250_000,
-    compareAtToman: 4_900_000,
-    stock: 30,
-    imageKey: "/images/heater.png",
-    shortDescription: "بخاری برقی ۲۰۰۰ وات با ترموستات قابل تنظیم و بدنه سرامیکی، بدون دود و کاملاً بی‌صدا.",
-    longDescription:
-      "بخاری برقی اخوان مدل HE-2000 با عناصر گرمایشی سرامیکی، گرمای مطبوع و سریعی تولید می‌کند. این بخاری نیازی به دودکش ندارد و برای اتاق خواب، اتاق کار و فضاهای تا ۳۵ متر مربع ایده‌آل است.",
-    warrantyInfo: "۱۲ ماه گارانتی شرکتی",
-    specs: { heating_tech: "برقی", heating_power: 2000, room_coverage: 35, energy_class: "A", warranty: "۱۲ ماه" },
-    faqs: [
-      {
-        question: "آیا این بخاری ایمنی محافظ برق دارد؟",
-        answer: "بله، این مدل دارای کلید حرارتی و محافظ قطع خودکار در برابر داغ‌شدن بیش از حد است.",
-      },
-    ],
-  },
-  {
-    slug: "snowa-panel-heater-1200",
-    sku: "SNW-PH-1200",
-    name: "بخاری پنلی برقی اسنوا مدل SH-1200",
-    brand: "snowa",
-    category: "electric-heaters",
-    priceToman: 2_890_000,
-    stock: 4,
-    lowStockThreshold: 5,
-    imageKey: "/images/heater.png",
-    shortDescription: "بخاری پنلی کم‌مصرف ۱۲۰۰ وات با رده انرژی A+ و نصب دیواری، مناسب اتاق‌های کوچک.",
-    longDescription:
-      "بخاری پنلی اسنوا مدل SH-1200 با تکنولوژی گرمایش سرامیکی کم‌مصرف، گرمای یکنواخت و بی‌صدا را در اتاق‌های کوچک تا ۲۰ متر مربع فراهم می‌کند. طراحی باریک و نصب دیواری آن فضای کمی اشغال می‌کند.",
-    warrantyInfo: "۱۲ ماه گارانتی شرکتی",
-    specs: { heating_tech: "برقی", heating_power: 1200, room_coverage: 20, energy_class: "A+", warranty: "۱۲ ماه" },
-  },
-
-  // ---------- کولر آبی ----------
-  {
-    slug: "snowa-air-cooler-5000",
-    sku: "SNW-AC-5000",
-    name: "کولر آبی سلولزی اسنوا مدل ۵۰۰۰",
-    brand: "snowa",
-    category: "cellulose-coolers",
-    priceToman: 11_900_000,
-    compareAtToman: 13_200_000,
-    stock: 18,
-    imageKey: "/images/air-cooler.webp",
-    shortDescription: "کولر آبی سلولزی با شدت جریان هوای ۵۰۰۰ مترمکعب بر ساعت و مخزن ۶۰ لیتری، رده انرژی A+.",
-    longDescription:
-      "کولر آبی سلولزی اسنوا مدل ۵۰۰۰ با پوشال‌های سلولزی با دوام و موتور کم‌مصرف، خنک‌کننده‌ای اقتصادی برای خانه‌های تا ۱۲۰ متر مربع است. مخزن آب ۶۰ لیتری و بدنه گالوانیزه مقاوم از مزایای این مدل است.",
-    warrantyInfo: "۲۴ ماه گارانتی شرکتی",
-    specs: { airflow: 5000, water_tank: 60, energy_class: "A+", warranty: "۲۴ ماه" },
-    faqs: [
-      {
-        question: "پوشال سلولزی چه مزیتی نسبت به پوشال چوبی دارد؟",
-        answer: "پوشال سلولزی راندمان سرمایش بالاتر، دوام بیشتر و نیاز به نگهداری کمتری دارد.",
-      },
-      {
-        question: "مخزن آب این کولر چند ساعت کار می‌کند؟",
-        answer: "با مخزن ۶۰ لیتری، در مصرف متعارف حدود ۶ تا ۸ ساعت کار مداوم ممکن است.",
-      },
-    ],
-  },
-  {
-    slug: "parskhazar-air-cooler-7000",
-    sku: "PKZ-AC-7000",
-    name: "کولر آبی سلولزی پارس خزر مدل ۷۰۰۰",
-    brand: "pars-khazar",
-    category: "cellulose-coolers",
-    priceToman: 16_500_000,
-    stock: 9,
-    imageKey: "/images/air-cooler.webp",
-    shortDescription: "کولر آبی پرقدرت ۷۰۰۰ با مخزن ۸۰ لیتری برای فضاهای بزرگ و سالن‌ها، رده انرژی A+.",
-    longDescription:
-      "کولر آبی سلولزی پارس خزر مدل ۷۰۰۰ با شدت جریان هوای بالا و پوشال‌های ضخیم، برای خنک‌سازی فضاهای بزرگ و نشیمن‌ها طراحی شده است. موتور آن دارای رده انرژی A+ و مصرف برق بهینه است.",
-    warrantyInfo: "۲۴ ماه گارانتی شرکتی",
-    specs: { airflow: 7000, water_tank: 80, energy_class: "A+", warranty: "۲۴ ماه" },
-  },
-  {
-    slug: "parskhazar-air-cooler-3000",
-    sku: "PKZ-AC-3000",
-    name: "کولر آبی کم‌مصرف پارس خزر مدل ۳۰۰۰",
-    brand: "pars-khazar",
-    category: "low-power-coolers",
-    priceToman: 9_750_000,
-    stock: 0,
-    imageKey: "/images/air-cooler.webp",
-    shortDescription: "کولر آبی کم‌مصرف و کم‌صدا با رده انرژی A++ و جریان هوای ۳۰۰۰، مناسب اتاق‌ها و فضاهای کوچک.",
-    longDescription:
-      "کولر آبی کم‌مصرف پارس خزر مدل ۳۰۰۰ با موتور اینورتر و مصرف برق بسیار پایین، گزینه‌ای مناسب برای اتاق‌ها و فضاهای تا ۶۰ متر مربع است. صدای کم و مخزن ۴۵ لیتری از ویژگی‌های آن است.",
-    warrantyInfo: "۱۲ ماه گارانتی شرکتی",
-    specs: { airflow: 3000, water_tank: 45, energy_class: "A++", warranty: "۱۲ ماه" },
-  },
-
-  // ---------- اسپیلت ----------
-  {
-    slug: "snowa-split-12000",
-    sku: "SNW-SP-12000",
-    name: "اسپیلت دیواری ۱۲۰۰۰ اسنوا",
-    brand: "snowa",
-    category: "wall-split",
-    priceToman: 38_500_000,
-    compareAtToman: 42_000_000,
-    stock: 7,
-    imageKey: "/images/split.png",
-    shortDescription: "کولر گازی اسپیلت ۱۲۰۰۰ BTU با تکنولوژی اینورتر، رده انرژی A++ و نصب دیواری.",
-    longDescription:
-      "اسپیلت دیواری ۱۲۰۰۰ اسنوا با کمپرسور اینورتر، سرمایش و گرمایش سریع و مصرف برق بهینه را فراهم می‌کند. عملکرد کم‌صدا، فیلتر تصفیه هوا و ریموت کنترل هوشمند از امکانات این مدل است.",
-    warrantyInfo: "۳۶ ماه گارانتی کمپرسور و ۱۲ ماه قطعات",
-    specs: { cooling_capacity: 12000, panel_type: "دیواری", energy_class: "A++", warranty: "۳۶ ماه" },
-  },
-  {
-    slug: "snowa-split-24000",
-    sku: "SNW-SP-24000",
-    name: "اسپیلت دیواری ۲۴۰۰۰ اسنوا",
-    brand: "snowa",
-    category: "wall-split",
-    priceToman: 61_900_000,
-    stock: 5,
-    imageKey: "/images/split.png",
-    shortDescription: "اسپیلت ۲۴۰۰۰ BTU اینورتر برای سالن‌های بزرگ، رده انرژی A++ و عملکرد فوق کم‌صدا.",
-    longDescription:
-      "اسپیلت دیواری ۲۴۰۰۰ اسنوا برای فضاهای بزرگ تا ۸۰ متر مربع طراحی شده است. کمپرسور اینورتر رده A++، جریان هوای قوی و فیلترهای چندلایه از ویژگی‌های این مدل است.",
-    warrantyInfo: "۳۶ ماه گارانتی کمپرسور و ۱۲ ماه قطعات",
-    specs: { cooling_capacity: 24000, panel_type: "دیواری", energy_class: "A++", warranty: "۳۶ ماه" },
-  },
-  {
-    slug: "akhwan-split-18000",
-    sku: "AKH-SP-18000",
-    name: "اسپیلت دیواری ۱۸۰۰۰ اخوان",
-    brand: "akhwan",
-    category: "smart-split",
-    priceToman: 52_000_000,
-    stock: 6,
-    imageKey: "/images/split.png",
-    shortDescription: "اسپیلت ۱۸۰۰۰ BTU اخوان در دو مدل استاندارد و هوشمند با کنترل از طریق موبایل.",
-    longDescription:
-      "اسپیلت دیواری ۱۸۰۰۰ اخوان با کمپرسور اینورتر و رده انرژی A++، انتخابی مطمئن برای اتاق‌های نشیمن و فضاهای تا ۶۰ متر مربع است. نسخه هوشمند امکان کنترل از طریق اپلیکیشن موبایل را فراهم می‌کند.",
-    warrantyInfo: "۲۴ ماه گارانتی شرکتی",
-    specs: { cooling_capacity: 18000, panel_type: "دیواری", energy_class: "A++", warranty: "۲۴ ماه" },
-    variants: [
-      {
-        sku: "AKH-SP-18000-STD",
-        priceToman: 52_000_000,
-        stock: 4,
-        attributes: { "مدل": "استاندارد" },
-      },
-      {
-        sku: "AKH-SP-18000-SMART",
-        priceToman: 56_500_000,
-        compareAtToman: 59_000_000,
-        stock: 2,
-        attributes: { "مدل": "هوشمند (کنترل با موبایل)" },
-      },
-    ],
-  },
-
-  // ---------- پکیج ----------
-  {
-    slug: "botan-boiler-24kw",
-    sku: "BOT-BL-24",
-    name: "پکیج شوفاژ دیواری ۲۴ کیلووات بوتان",
-    brand: "botan",
-    category: "boilers",
-    priceToman: 27_400_000,
-    compareAtToman: 29_800_000,
-    stock: 11,
-    imageKey: "/images/boiler.png",
-    shortDescription: "پکیج شوفاژ دیواری ۲۴ کیلووات با مبدل دوگانه، رده انرژی A و صفحه نمایش دیجیتال.",
-    longDescription:
-      "پکیج شوفاژ دیواری ۲۴ کیلووات بوتان با راندمان بالا و مبدل حرارتی دوگانه، آب گرم مصرفی و گرمایش ساختمان را به‌صورت هم‌زمان تأمین می‌کند. سیستم ایمنی چندگانه و کنترل دیجیتال دما از ویژگی‌های آن است.",
-    warrantyInfo: "۲۴ ماه گارانتی شرکتی",
-    specs: { heating_capacity_kw: 24, panel_type: "دیواری", energy_class: "A", warranty: "۲۴ ماه" },
-    faqs: [
-      {
-        question: "پکیج ۲۴ کیلووات برای چند متر مربع مناسب است؟",
-        answer: "این ظرفیت معمولاً برای آپارتمان‌ها و ساختمان‌های تا حدود ۱۲۰ متر مربع مناسب است.",
-      },
-    ],
-  },
-  {
-    slug: "iranradiator-boiler-24kw",
-    sku: "IRR-BL-24",
-    name: "پکیج شوفاژ دیواری ۲۴ کیلووات ایران رادیاتور",
-    brand: "iran-radiator",
-    category: "boilers",
-    priceToman: 25_900_000,
-    stock: 6,
-    imageKey: "/images/boiler.png",
-    shortDescription: "پکیج دیواری ۲۴ کیلووات با رده انرژی A+، مصرف بهینه گاز و بدنه جمع‌وجور.",
-    longDescription:
-      "پکیج شوفاژ دیواری ۲۴ کیلووات ایران رادیاتور با طراحی جمع‌وجور و مصرف بهینه گاز، انتخابی اقتصادی برای آپارتمان‌ها است. مبدل استیل ضدزنگ و سیستم عیب‌یابی هوشمند از امکانات این مدل است.",
-    warrantyInfo: "۲۴ ماه گارانتی شرکتی",
-    specs: { heating_capacity_kw: 24, panel_type: "دیواری", energy_class: "A+", warranty: "۲۴ ماه" },
-  },
-
-  // ---------- رادیاتور ----------
-  {
-    slug: "iranradiator-panel-600-1000",
-    sku: "IRR-RAD-6010",
-    name: "رادیاتور پنلی ۶۰۰×۱۰۰۰ ایران رادیاتور",
-    brand: "iran-radiator",
-    category: "panel-radiators",
-    priceToman: 8_200_000,
-    stock: 25,
-    imageKey: "/images/radiator.png",
-    shortDescription: "رادیاتور پنلی فولادی با ابعاد ۶۰۰×۱۰۰۰ میلی‌متر و توان حرارتی ۱۲۰۰ وات.",
-    longDescription:
-      "رادیاتور پنلی ایران رادیاتور با فولاد باکیفیت و رنگ کوره‌ای، تبادل حرارتی بالا و دوام طولانی دارد. این مدل با ابعاد ۶۰۰×۱۰۰۰ میلی‌متر برای اتاق‌ها و فضاهای تا ۲۵ متر مربع مناسب است.",
-    warrantyInfo: "۳۶ ماه گارانتی شرکتی",
-    specs: { radiator_type: "پنلی", heating_power: 1200, warranty: "۳۶ ماه" },
-  },
-  {
-    slug: "akhwan-aluminum-10",
-    sku: "AKH-RAD-AL10",
-    name: "رادیاتور آلومینیومی ۱۰ پره اخوان",
-    brand: "akhwan",
-    category: "aluminum-radiators",
-    priceToman: 5_450_000,
-    compareAtToman: 6_100_000,
-    stock: 40,
-    imageKey: "/images/radiator.png",
-    shortDescription: "رادیاتور آلومینیومی ۱۰ پره با گرمایش سریع و وزن سبک، مناسب سیستم شوفاژ مرکزی.",
-    longDescription:
-      "رادیاتور آلومینیومی ۱۰ پره اخوان با رسانایی حرارتی بالای آلومینیوم، سریع‌ترین گرمایش را در میان رادیاتورها ارائه می‌دهد. وزن سبک و نصب آسان از مزایای این مدل است.",
-    warrantyInfo: "۲۴ ماه گارانتی شرکتی",
-    specs: { radiator_type: "آلومینیومی", heating_power: 1600, warranty: "۲۴ ماه" },
-  },
-
-  // ---------- حوله خشک کن ----------
-  {
-    slug: "parskhazar-towel-electric-600",
-    sku: "PKZ-TW-600",
-    name: "حوله خشک کن برقی ۶۰۰ وات پارس خزر",
-    brand: "pars-khazar",
-    category: "electric-towel-warmers",
-    priceToman: 3_850_000,
-    stock: 15,
-    imageKey: "/images/towel-radiator.png",
-    shortDescription: "حوله خشک‌کن برقی ۶۰۰ وات با ترموستات و نصب دیواری، گرمای مطبوع برای سرویس بهداشتی.",
-    longDescription:
-      "حوله خشک‌کن برقی پارس خزر با توان ۶۰۰ وات و المنت‌های باکیفیت، حوله‌ها را در کوتاه‌ترین زمان خشک و گرم می‌کند. بدنه گالوانیزه ضدزنگ و ترموستات ایمنی از ویژگی‌های این مدل است.",
-    warrantyInfo: "۱۲ ماه گارانتی شرکتی",
-    specs: { towel_type: "برقی", power_consumption: 600, warranty: "۱۲ ماه" },
-  },
-  {
-    slug: "iranradiator-towel-water",
-    sku: "IRR-TW-W1",
-    name: "حوله خشک کن آبی ایران رادیاتور",
-    brand: "iran-radiator",
-    category: "water-towel-warmers",
-    priceToman: 4_600_000,
-    compareAtToman: 5_200_000,
-    stock: 3,
-    lowStockThreshold: 5,
-    imageKey: "/images/towel-radiator.png",
-    shortDescription: "حوله خشک‌کن آبی متصل به سیستم شوفاژ با بدنه آلومینیومی و گرمای یکنواخت.",
-    longDescription:
-      "حوله خشک‌کن آبی ایران رادیاتور به سیستم آب گرم شوفاژ متصل می‌شود و بدون مصرف برق، گرمای مطبوعی را در سرویس بهداشتی ایجاد می‌کند. بدنه آلومینیومی سبک و مقاوم است.",
-    warrantyInfo: "۲۴ ماه گارانتی شرکتی",
-    specs: { towel_type: "آبی", warranty: "۲۴ ماه" },
-  },
-];
-
-const SEO_OVERRIDES: {
-  entityType: "product" | "category";
-  slug: string;
-  title: string;
-  description: string;
-}[] = [
-  {
-    entityType: "product",
-    slug: "snowa-air-cooler-5000",
-    title: "خرید کولر آبی سلولزی اسنوا مدل ۵۰۰۰ | قیمت و مشخصات | تاسیسات مرکزی",
-    description:
-      "کولر آبی سلولزی اسنوا مدل ۵۰۰۰ با جریان هوای ۵۰۰۰ مترمکعب بر ساعت، مخزن ۶۰ لیتری و رده انرژی A+؛ خرید با قیمت مناسب و ارسال سریع.",
-  },
-  {
-    entityType: "category",
-    slug: "air-coolers",
-    title: "کولر آبی | خرید انواع کولر آبی سلولزی و کم‌مصرف",
-    description:
-      "خرید انواع کولر آبی سلولزی و کم‌مصرف از برندهای اسنوا و پارس خزر؛ مقایسه قیمت، مشخصات و ارسال سریع در تاسیسات مرکزی.",
-  },
-];
-
-function toRial(toman: number): number {
-  return Math.round(toman * 10);
+function categorySlugFromSource(raw: string, fallback: string): string {
+  const slug = raw.trim();
+  if (!slug) return fallback;
+  return slug;
 }
 
 async function seed() {
-  const db = getDb();
+  if (process.env.NODE_ENV === "production" && process.env.SEED_FORCE !== "1") {
+    throw new Error("Refusing to seed in production. Set SEED_FORCE=1 to override.");
+  }
 
-  await db.execute(sql`
-    TRUNCATE TABLE
-      product_relations, product_faqs, product_images, product_attribute_values,
-      product_categories, product_variants, inventory_movements, inventory,
-      products, category_attributes, attribute_options, attributes,
-      categories, brands, media_assets, seo_meta, search_queries
-    RESTART IDENTITY CASCADE
-  `);
+  const sqlPath = path.resolve(process.argv[2] ?? "product.sql");
+  if (!existsSync(sqlPath)) {
+    throw new Error(`SQL export not found at ${sqlPath}`);
+  }
+  const statements = parseInsertStatements(readFileSync(sqlPath, "utf8"));
+  if (statements.length === 0) {
+    throw new Error(`No INSERT statements found in ${sqlPath}`);
+  }
 
-  // ---- Media assets from existing public/images files ----
-  const imageKeys = Array.from(
-    new Set([
-      ...CATEGORIES.map((c) => c.imageKey),
-      ...PRODUCTS.map((p) => p.imageKey),
-      "/images/banner.png",
-      "/images/smallbanner1.png",
-      "/images/smallbanner2.png",
-    ]),
-  );
-  const mediaValues = imageKeys.map((key) => {
-    const filePath = path.join(process.cwd(), "public", key);
-    const exists = existsSync(filePath);
+  const statementFor = (table: string) => {
+    const matches = statements.filter((statement) => statement.table === table);
+    if (matches.length === 0) return null;
     return {
-      key,
-      mimeType: key.endsWith(".webp") ? "image/webp" : "image/png",
-      sizeBytes: exists ? statSync(filePath).size : 0,
-      altText: key,
+      columns: matches[0].columns,
+      rows: matches.flatMap((statement) => statement.rows),
     };
-  });
-  const mediaRows = await db.insert(mediaAssets).values(mediaValues).returning({
-    id: mediaAssets.id,
-    key: mediaAssets.key,
-  });
-  const mediaByKey = new Map(mediaRows.map((m) => [m.key, m.id]));
+  };
 
-  // ---- Categories (roots first, then subcategories that reference parent ids) ----
-  const rootCategories = CATEGORIES.filter((c) => !c.parent);
-  const childCategories = CATEGORIES.filter((c) => c.parent);
-  const rootRows = await db
-    .insert(categories)
-    .values(
-      rootCategories.map((c) => ({
-        slug: c.slug,
-        name: c.name,
-        description: c.description,
-        status: "published" as const,
-        imageId: mediaByKey.get(c.imageKey) ?? null,
-        sortOrder: c.sortOrder,
-      })),
-    )
-    .returning({ id: categories.id, slug: categories.slug });
-  const categoryBySlug = new Map(rootRows.map((c) => [c.slug, c.id]));
+  const categorySource = statementFor("categories");
+  const productSource = statementFor("products");
+  const linkSource = statementFor("product_categories");
+  if (!categorySource || !productSource || !linkSource) {
+    throw new Error("Expected categories, products and product_categories inserts in SQL export.");
+  }
 
-  const childRows = childCategories.length
-    ? await db
-        .insert(categories)
-        .values(
-          childCategories.map((c) => ({
-            slug: c.slug,
-            name: c.name,
-            description: c.description,
-            parentId: categoryBySlug.get(c.parent!)!,
-            status: "published" as const,
-            imageId: mediaByKey.get(c.imageKey) ?? null,
-            sortOrder: c.sortOrder,
-          })),
-        )
-        .returning({ id: categories.id, slug: categories.slug })
-    : [];
-  for (const row of childRows) categoryBySlug.set(row.slug, row.id);
+  const getCategory = rowGetter(categorySource.columns);
+  const getProduct = rowGetter(productSource.columns);
+  const getLink = rowGetter(linkSource.columns);
 
-  // ---- Attributes + options ----
-  const attrRows = await db
-    .insert(attributes)
-    .values(
-      ATTRIBUTES.map((a) => ({
-        code: a.code,
-        name: a.name,
-        type: a.type,
-        unit: a.unit ?? null,
-      })),
-    )
-    .returning({ id: attributes.id, code: attributes.code });
-  const attrByCode = new Map(attrRows.map((a) => [a.code, a.id]));
+  // ---- Categories and brand tree ----
+  const categoryById = new Map<string, { row: SqlValue[]; depth: number; inBrandTree: boolean }>();
+  const parentOf = new Map<string, string | null>();
+  for (const row of categorySource.rows) {
+    const id = getCategory(row, "id") as string;
+    parentOf.set(id, (getCategory(row, "parent_id") as string | null) ?? null);
+  }
 
-  const optionValues = ATTRIBUTES.flatMap((a) =>
-    (a.options ?? []).map((value, index) => ({
-      attributeId: attrByCode.get(a.code)!,
-      value,
-      sortOrder: index,
-    })),
-  );
-  const optionRows = await db
-    .insert(attributeOptions)
-    .values(optionValues)
-    .returning({
-      id: attributeOptions.id,
-      attributeId: attributeOptions.attributeId,
-      value: attributeOptions.value,
-    });
-  const optionByAttrValue = new Map(
-    optionRows.map((o) => [`${o.attributeId}:${normalizePersian(o.value)}`, o.id]),
-  );
-
-  // ---- Category attributes (specs + which are filterable) ----
-  const catAttrValues = CATEGORIES.flatMap((c) =>
-    c.specs.map((code, index) => ({
-      categoryId: categoryBySlug.get(c.slug)!,
-      attributeId: attrByCode.get(code)!,
-      isFilterable: c.filterable.includes(code),
-      sortOrder: index,
-    })),
-  );
-  await db.insert(categoryAttributes).values(catAttrValues);
-
-  // ---- Brands ----
-  const brandRows = await db
-    .insert(brands)
-    .values(BRANDS.map((b) => ({ slug: b.slug, name: b.name })))
-    .returning({ id: brands.id, slug: brands.slug });
-  const brandBySlug = new Map(brandRows.map((b) => [b.slug, b.id]));
-
-  // ---- Products ----
-  const productIdBySlug = new Map<string, string>();
-
-  for (const seedProduct of PRODUCTS) {
-    const categoryName = CATEGORIES.find((c) => c.slug === seedProduct.category)!.name;
-    const brandName = BRANDS.find((b) => b.slug === seedProduct.brand)!.name;
-
-    const searchParts: string[] = [
-      seedProduct.name,
-      brandName,
-      categoryName,
-      seedProduct.shortDescription,
-      ...Object.values(seedProduct.specs).map(String),
-    ];
-
-    const [productRow] = await db
-      .insert(products)
-      .values({
-        slug: seedProduct.slug,
-        sku: seedProduct.sku,
-        name: seedProduct.name,
-        brandId: brandBySlug.get(seedProduct.brand)!,
-        status: "published",
-        publishAt: new Date(),
-        shortDescription: seedProduct.shortDescription,
-        longDescription: seedProduct.longDescription,
-        searchText: normalizePersian(searchParts.join(" ")),
-        warrantyInfo: seedProduct.warrantyInfo,
-        shippingInfo: seedProduct.shippingInfo ?? DEFAULT_SHIPPING,
-      })
-      .returning({ id: products.id });
-    const productId = productRow.id;
-    productIdBySlug.set(seedProduct.slug, productId);
-
-    await db.insert(productCategories).values({
-      productId,
-      categoryId: categoryBySlug.get(seedProduct.category)!,
-      isPrimary: true,
-    });
-
-    // A product in a subcategory is also reachable from its root category.
-    const assignedCategory = CATEGORIES.find((c) => c.slug === seedProduct.category);
-    if (assignedCategory?.parent) {
-      await db.insert(productCategories).values({
-        productId,
-        categoryId: categoryBySlug.get(assignedCategory.parent)!,
-        isPrimary: false,
-      });
+  function depthOf(id: string): number {
+    let depth = 0;
+    let current = parentOf.get(id) ?? null;
+    const seen = new Set<string>();
+    while (current && !seen.has(current)) {
+      seen.add(current);
+      depth += 1;
+      current = parentOf.get(current) ?? null;
     }
+    return depth;
+  }
 
-    await db.insert(productImages).values({
-      productId,
-      mediaId: mediaByKey.get(seedProduct.imageKey)!,
-      sortOrder: 0,
-      altText: `${seedProduct.name} - تصویر اصلی`,
-    });
+  function inBrandTree(id: string): boolean {
+    let current: string | null = id;
+    const seen = new Set<string>();
+    while (current && !seen.has(current)) {
+      seen.add(current);
+      const row = categorySource!.rows.find((candidate) => getCategory(candidate, "id") === current);
+      if (row && getCategory(row, "slug") === "brands" && parentOf.get(current) === null) {
+        return true;
+      }
+      current = parentOf.get(current) ?? null;
+    }
+    return false;
+  }
 
-    // Variants (default variant from the product-level price, then any extra variants).
-    const variantList: VariantSeed[] = seedProduct.variants ?? [
-      {
-        sku: seedProduct.sku,
-        priceToman: seedProduct.priceToman,
-        compareAtToman: seedProduct.compareAtToman,
-        stock: seedProduct.stock,
-        lowStockThreshold: seedProduct.lowStockThreshold,
-      },
-    ];
+  for (const row of categorySource.rows) {
+    const id = getCategory(row, "id") as string;
+    categoryById.set(id, { row, depth: depthOf(id), inBrandTree: inBrandTree(id) });
+  }
 
-    for (let i = 0; i < variantList.length; i += 1) {
-      const variant = variantList[i];
-      const [variantRow] = await db
-        .insert(productVariants)
-        .values({
-          productId,
-          sku: variant.sku,
-          priceRial: toRial(variant.priceToman),
-          compareAtRial: variant.compareAtToman ? toRial(variant.compareAtToman) : null,
-          attributes: variant.attributes ?? {},
-          isDefault: i === 0,
-        })
-        .returning({ id: productVariants.id });
+  const categoryRows = categorySource.rows
+    .filter((row) => {
+      const id = getCategory(row, "id") as string;
+      return !categoryById.get(id)!.inBrandTree;
+    })
+    .map((row, sourceIndex) => {
+      const id = getCategory(row, "id") as string;
+      const rawSlug = (getCategory(row, "slug") as string | null) ?? "";
+      const slug = categorySlugFromSource(rawSlug, id);
+      const parentId = getCategory(row, "parent_id") as string | null;
+      const parent = parentId ? categoryById.get(parentId) : undefined;
+      return {
+        id,
+        slug,
+        name: ((getCategory(row, "name") as string | null) ?? slug).trim(),
+        description: null as string | null,
+        status: "published" as const,
+        imageId: null as string | null,
+        sortOrder: sourceIndex,
+        parentId: parent && !parent.inBrandTree ? parentId : null,
+        depth: categoryById.get(id)!.depth,
+      };
+    })
+    .sort((a, b) => a.depth - b.depth);
 
-      await db.insert(inventory).values({
-        variantId: variantRow.id,
-        onHand: variant.stock,
-        reserved: 0,
-        lowStockThreshold: variant.lowStockThreshold ?? 3,
-      });
+  const categoryIdSet = new Set(categoryRows.map((category) => category.id));
 
-      if (variant.stock > 0) {
-        await db.insert(inventoryMovements).values({
-          variantId: variantRow.id,
-          delta: variant.stock,
-          type: "receipt",
-          reason: "موجودی اولیه (seed)",
-        });
+  // ---- Brands from the scraped brand category tree + product brand fields ----
+  type BrandEntity = { id: string; slug: string; name: string };
+  const brandEntities: BrandEntity[] = [];
+  const brandByNormName = new Map<string, BrandEntity>();
+  const brandBySlug = new Map<string, BrandEntity>();
+  const brandBySourceCategory = new Map<string, BrandEntity>();
+  const usedBrandSlugs = new Set<string>();
+
+  function registerBrand(slugRaw: string, nameRaw: string): BrandEntity {
+    const name = cleanBrandName(nameRaw);
+    const baseSlug = slugRaw.trim().toLowerCase() || asciiSlug(name) || `brand-${brandEntities.length + 1}`;
+    let slug = baseSlug;
+    let suffix = 2;
+    while (usedBrandSlugs.has(slug)) {
+      slug = `${baseSlug}-${suffix}`;
+      suffix += 1;
+    }
+    usedBrandSlugs.add(slug);
+    const entity: BrandEntity = { id: randomUUID(), slug, name };
+    brandEntities.push(entity);
+    brandByNormName.set(normalizePersian(name), entity);
+    brandBySlug.set(slug.toLowerCase(), entity);
+    return entity;
+  }
+
+  for (const row of categorySource.rows) {
+    const id = getCategory(row, "id") as string;
+    const info = categoryById.get(id)!;
+    if (!info.inBrandTree) continue;
+    const parentId = getCategory(row, "parent_id") as string | null;
+    if (parentId === null) continue; // the "brands" container itself
+
+    const slug = (getCategory(row, "slug") as string | null) ?? "";
+    const name = (getCategory(row, "name") as string | null) ?? slug;
+    const entity = registerBrand(slug, name);
+    brandBySourceCategory.set(id, entity);
+  }
+
+  function resolveBrandForProduct(
+    brandField: string | null,
+    linkedBrandCategoryIds: string[],
+  ): BrandEntity | null {
+    if (brandField && brandField.trim().length > 0) {
+      const text = brandField.trim();
+      const normalized = normalizePersian(text);
+      const direct = brandByNormName.get(normalized) ?? brandBySlug.get(text.toLowerCase());
+      if (direct) return direct;
+
+      const slug = asciiSlug(text);
+      const generic = /پکیج|فیلتر|محلول|رادیاتور|کولر|پمپ|شیر|دیگ|بویلر/.test(text);
+      if (slug && !generic) {
+        return registerBrand(slug, text);
       }
     }
 
-    // Product-level specs (variantId null).
-    for (const [code, value] of Object.entries(seedProduct.specs)) {
-      const attributeId = attrByCode.get(code)!;
-      const attrMeta = ATTRIBUTES.find((a) => a.code === code)!;
-      await db.insert(productAttributeValues).values({
-        productId,
-        variantId: null,
-        attributeId,
-        valueText: attrMeta.type === "text" ? String(value) : null,
-        valueNumber: attrMeta.type === "number" ? Number(value) : null,
-        valueOptionId:
-          attrMeta.type === "select"
-            ? (optionByAttrValue.get(`${attributeId}:${normalizePersian(String(value))}`) ?? null)
-            : null,
-      });
+    if (linkedBrandCategoryIds.length > 0) {
+      const deepest = [...linkedBrandCategoryIds].sort(
+        (a, b) => categoryById.get(b)!.depth - categoryById.get(a)!.depth,
+      )[0];
+      const entity = brandBySourceCategory.get(deepest);
+      if (entity) return entity;
     }
+    return null;
+  }
 
-    if (seedProduct.faqs?.length) {
-      await db.insert(productFaqs).values(
-        seedProduct.faqs.map((faq, index) => ({
-          productId,
-          question: faq.question,
-          answer: faq.answer,
-          sortOrder: index,
+  // ---- Products transform ----
+  const usedSkus = new Set<string>();
+  const usedSlugs = new Set<string>();
+  const mediaUrlSet = new Set<string>();
+
+  type ProductPlan = {
+    id: string;
+    slug: string;
+    sku: string;
+    name: string;
+    brand: BrandEntity | null;
+    brandName: string | null;
+    description: string | null;
+    shortDescription: string | null;
+    priceRial: number | null;
+    inStock: boolean;
+    publishAt: Date;
+    categoryIds: string[];
+    imageUrls: string[];
+    searchText: string;
+  };
+
+  const productPlans: ProductPlan[] = [];
+
+  for (const row of productSource.rows) {
+    const id = getProduct(row, "id") as string;
+    const name = ((getProduct(row, "name") as string | null) ?? "").trim() || id;
+    const canonicalUrl = (getProduct(row, "canonical_url") as string | null) ?? "";
+    const rawSlug = productSlugFromUrl(canonicalUrl) || id;
+    let slug = rawSlug;
+    if (usedSlugs.has(slug)) {
+      slug = `${rawSlug}-${id.slice(0, 8)}`;
+      let suffix = 2;
+      while (usedSlugs.has(slug)) {
+        slug = `${rawSlug}-${id.slice(0, 8)}-${suffix}`;
+        suffix += 1;
+      }
+    }
+    usedSlugs.add(slug);
+
+    const rawSku = ((getProduct(row, "sku") as string | null) ?? "").trim();
+    let sku = rawSku && rawSku.length <= 64 && !usedSkus.has(rawSku) ? rawSku : `TM-${id.slice(0, 8)}`;
+    let skuSuffix = 2;
+    while (usedSkus.has(sku)) {
+      sku = `TM-${id.slice(0, 8)}-${skuSuffix}`;
+      skuSuffix += 1;
+    }
+    usedSkus.add(sku);
+
+    const description = cleanText(getProduct(row, "description"));
+    const priceValue = getProduct(row, "price");
+    const priceRial = priceValue === null ? null : Math.round(Number(priceValue));
+    const availability = ((getProduct(row, "availability") as string | null) ?? "").toLowerCase();
+    const inStock = !availability.includes("outofstock");
+    const updatedAtRaw = (getProduct(row, "updated_at") as string | null) ?? null;
+    const publishAt = updatedAtRaw ? new Date(updatedAtRaw) : new Date();
+
+    productPlans.push({
+      id,
+      slug,
+      sku,
+      name,
+      brand: null,
+      brandName: null,
+      description,
+      shortDescription: makeShortDescription(description),
+      priceRial: priceRial !== null && Number.isFinite(priceRial) ? priceRial : null,
+      inStock,
+      publishAt,
+      categoryIds: [],
+      imageUrls: [],
+      searchText: "",
+    });
+  }
+
+  const planById = new Map(productPlans.map((plan) => [plan.id, plan]));
+
+  // Attach category links and brand hints.
+  const linkedBrandCategoryIds = new Map<string, string[]>();
+  for (const row of linkSource.rows) {
+    const productId = getLink(row, "product_id") as string;
+    const categoryId = getLink(row, "category_id") as string;
+    const plan = planById.get(productId);
+    if (!plan) continue;
+    const info = categoryById.get(categoryId);
+    if (!info) continue;
+    if (info.inBrandTree) {
+      if (brandBySourceCategory.has(categoryId)) {
+        const list = linkedBrandCategoryIds.get(productId) ?? [];
+        list.push(categoryId);
+        linkedBrandCategoryIds.set(productId, list);
+      }
+      continue;
+    }
+    if (categoryIdSet.has(categoryId) && !plan.categoryIds.includes(categoryId)) {
+      plan.categoryIds.push(categoryId);
+    }
+  }
+
+  for (const row of productSource.rows) {
+    const id = getProduct(row, "id") as string;
+    const plan = planById.get(id)!;
+    const brandField = (getProduct(row, "brand") as string | null) ?? null;
+    const brand = resolveBrandForProduct(brandField, linkedBrandCategoryIds.get(id) ?? []);
+    plan.brand = brand;
+    plan.brandName = brand?.name ?? null;
+
+    const imageUrls = JSON.parse((getProduct(row, "image_urls") as string | null) ?? "[]") as unknown;
+    const urls = Array.isArray(imageUrls)
+      ? imageUrls.filter(
+          (url): url is string =>
+            typeof url === "string" &&
+            url.startsWith("http") &&
+            !url.includes("woocommerce-placeholder"),
+        )
+      : [];
+    plan.imageUrls = [...new Set(urls)];
+    for (const url of plan.imageUrls) mediaUrlSet.add(url);
+
+    const categoryNames = plan.categoryIds
+      .map((categoryId) => categoryRows.find((category) => category.id === categoryId)?.name)
+      .filter((value): value is string => Boolean(value));
+    const searchParts = [
+      plan.name,
+      plan.brandName ?? "",
+      ...categoryNames,
+      plan.shortDescription ?? "",
+    ];
+    plan.searchText = normalizePersian(searchParts.join(" "));
+  }
+
+  // ---- Database inserts ----
+  const db = getDb();
+
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`
+      TRUNCATE TABLE
+        product_relations, product_faqs, product_images, product_attribute_values,
+        product_categories, product_variants, inventory_movements, inventory,
+        products, category_attributes, attribute_options, attributes,
+        categories, brands, media_assets, seo_meta, search_queries
+      RESTART IDENTITY CASCADE
+    `);
+
+    // Media assets first so product images can reference them.
+    const mediaRows: { id: string; key: string }[] = [];
+    const mediaValues = [...mediaUrlSet].map((url) => ({
+      key: url,
+      mimeType: mimeTypeForUrl(url),
+      sizeBytes: 0,
+      altText: null as string | null,
+    }));
+    for (let i = 0; i < mediaValues.length; i += 200) {
+      const inserted = await tx
+        .insert(mediaAssets)
+        .values(mediaValues.slice(i, i + 200))
+        .returning({ id: mediaAssets.id, key: mediaAssets.key });
+      mediaRows.push(...inserted);
+    }
+    const mediaByUrl = new Map(mediaRows.map((media) => [media.key, media.id]));
+
+    // Brands.
+    for (let i = 0; i < brandEntities.length; i += 200) {
+      await tx.insert(brands).values(
+        brandEntities.slice(i, i + 200).map((brand) => ({
+          id: brand.id,
+          slug: brand.slug,
+          name: brand.name,
         })),
       );
     }
-  }
+    const brandById = new Map(brandEntities.map((brand) => [brand.id, brand]));
 
-  // ---- Related products within the same root category ----
-  const rootOf = (categorySlug: string): string => {
-    const found = CATEGORIES.find((c) => c.slug === categorySlug);
-    return found?.parent ?? categorySlug;
-  };
-  const relationValues: { productId: string; relatedId: string; type: "related" }[] = [];
-  for (const root of rootCategories) {
-    const inCategory = PRODUCTS.filter((p) => rootOf(p.category) === root.slug);
-    for (const p of inCategory) {
-      for (const other of inCategory) {
-        if (other.slug === p.slug) continue;
-        relationValues.push({
-          productId: productIdBySlug.get(p.slug)!,
-          relatedId: productIdBySlug.get(other.slug)!,
-          type: "related",
+    // Categories (parents before children; source rows are already ordered).
+    for (let i = 0; i < categoryRows.length; i += 200) {
+      await tx.insert(categories).values(
+        categoryRows.slice(i, i + 200).map((category) => ({
+          id: category.id,
+          slug: category.slug,
+          name: category.name,
+          description: category.description,
+          status: category.status,
+          imageId: category.imageId,
+          sortOrder: category.sortOrder,
+          parentId: category.parentId,
+        })),
+      );
+    }
+
+    // Products.
+    for (let i = 0; i < productPlans.length; i += 200) {
+      await tx.insert(products).values(
+        productPlans.slice(i, i + 200).map((plan) => ({
+          id: plan.id,
+          slug: plan.slug,
+          sku: plan.sku,
+          name: plan.name,
+          brandId: plan.brand?.id ?? null,
+          status: "published" as const,
+          publishAt: plan.publishAt,
+          shortDescription: plan.shortDescription,
+          longDescription: plan.description,
+          searchText: plan.searchText,
+          warrantyInfo: null as string | null,
+          shippingInfo: null as string | null,
+        })),
+      );
+    }
+
+    // Product categories (mark the deepest linked category as primary).
+    const productCategoryValues: {
+      productId: string;
+      categoryId: string;
+      isPrimary: boolean;
+    }[] = [];
+    const categoryDepthById = new Map(categoryRows.map((category) => [category.id, depthOf(category.id)]));
+    for (const plan of productPlans) {
+      let primaryId: string | null = null;
+      let primaryDepth = -1;
+      for (const categoryId of plan.categoryIds) {
+        const depth = categoryDepthById.get(categoryId) ?? 0;
+        if (depth > primaryDepth) {
+          primaryDepth = depth;
+          primaryId = categoryId;
+        }
+      }
+      for (const categoryId of plan.categoryIds) {
+        productCategoryValues.push({
+          productId: plan.id,
+          categoryId,
+          isPrimary: categoryId === primaryId,
         });
       }
     }
-  }
-  if (relationValues.length > 0) {
-    await db.insert(productRelations).values(relationValues);
-  }
+    for (let i = 0; i < productCategoryValues.length; i += 300) {
+      await tx.insert(productCategories).values(productCategoryValues.slice(i, i + 300));
+    }
 
-  // ---- SEO overrides ----
-  for (const override of SEO_OVERRIDES) {
-    const entityId =
-      override.entityType === "product"
-        ? productIdBySlug.get(override.slug)
-        : categoryBySlug.get(override.slug);
-    if (!entityId) continue;
-    await db.insert(seoMeta).values({
-      entityType: override.entityType,
-      entityId,
-      title: override.title,
-      description: override.description,
-      robots: "index, follow",
-    });
-  }
+    // Product images.
+    const productImageValues: {
+      productId: string;
+      mediaId: string;
+      sortOrder: number;
+      altText: string;
+    }[] = [];
+    for (const plan of productPlans) {
+      plan.imageUrls.forEach((url, index) => {
+        const mediaId = mediaByUrl.get(url);
+        if (!mediaId) return;
+        productImageValues.push({
+          productId: plan.id,
+          mediaId,
+          sortOrder: index,
+          altText: `${plan.name} - تصویر ${index + 1}`,
+        });
+      });
+    }
+    for (let i = 0; i < productImageValues.length; i += 300) {
+      await tx.insert(productImages).values(productImageValues.slice(i, i + 300));
+    }
 
-  // Quick summary.
-  const [{ count: productCount }] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(products);
-  const [{ count: categoryCount }] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(categories);
+    // Variants + inventory + initial movement for priced products.
+    const variantValues: {
+      id: string;
+      productId: string;
+      sku: string;
+      priceRial: number;
+      compareAtRial: number | null;
+      attributes: Record<string, string>;
+      isDefault: boolean;
+    }[] = [];
+    const inventoryValues: {
+      variantId: string;
+      onHand: number;
+      reserved: number;
+      lowStockThreshold: number;
+    }[] = [];
+    const movementValues: {
+      variantId: string;
+      delta: number;
+      type: "receipt";
+      reason: string;
+    }[] = [];
+
+    for (const plan of productPlans) {
+      if (plan.priceRial === null) continue;
+      const variantId = randomUUID();
+      variantValues.push({
+        id: variantId,
+        productId: plan.id,
+        sku: plan.sku,
+        priceRial: plan.priceRial,
+        compareAtRial: null,
+        attributes: {},
+        isDefault: true,
+      });
+      const onHand = plan.inStock ? 10 : 0;
+      inventoryValues.push({
+        variantId,
+        onHand,
+        reserved: 0,
+        lowStockThreshold: 3,
+      });
+      if (onHand > 0) {
+        movementValues.push({
+          variantId,
+          delta: onHand,
+          type: "receipt",
+          reason: "ورود اولیه (product.sql)",
+        });
+      }
+    }
+    for (let i = 0; i < variantValues.length; i += 200) {
+      await tx.insert(productVariants).values(variantValues.slice(i, i + 200));
+    }
+    for (let i = 0; i < inventoryValues.length; i += 200) {
+      await tx.insert(inventory).values(inventoryValues.slice(i, i + 200));
+    }
+    for (let i = 0; i < movementValues.length; i += 200) {
+      await tx.insert(inventoryMovements).values(movementValues.slice(i, i + 200));
+    }
+
+    // Related products: up to 8 per product from the same root category.
+    const rootOfCategory = (categoryId: string): string => {
+      let current = categoryId;
+      const seen = new Set<string>();
+      while (!seen.has(current)) {
+        seen.add(current);
+        const parentId = parentOf.get(current) ?? null;
+        if (!parentId || !categoryIdSet.has(parentId)) break;
+        current = parentId;
+      }
+      return current;
+    };
+    const productsByRoot = new Map<string, string[]>();
+    for (const plan of productPlans) {
+      if (plan.categoryIds.length === 0) continue;
+      let deepest = plan.categoryIds[0];
+      for (const categoryId of plan.categoryIds) {
+        if ((categoryDepthById.get(categoryId) ?? 0) > (categoryDepthById.get(deepest) ?? 0)) {
+          deepest = categoryId;
+        }
+      }
+      const root = rootOfCategory(deepest);
+      const list = productsByRoot.get(root) ?? [];
+      list.push(plan.id);
+      productsByRoot.set(root, list);
+    }
+    const relationValues: { productId: string; relatedId: string; type: "related" }[] = [];
+    for (const ids of productsByRoot.values()) {
+      for (const productId of ids) {
+        let added = 0;
+        for (const relatedId of ids) {
+          if (relatedId === productId) continue;
+          relationValues.push({ productId, relatedId, type: "related" });
+          added += 1;
+          if (added >= 8) break;
+        }
+      }
+    }
+    for (let i = 0; i < relationValues.length; i += 300) {
+      await tx.insert(productRelations).values(relationValues.slice(i, i + 300));
+    }
+
+    // Silence unused variable warning while keeping the brand map handy for debugging.
+    void brandById;
+  });
 
   console.log(
-    `Seed complete: ${categoryCount} categories, ${productCount} products, ${BRANDS.length} brands, ${ATTRIBUTES.length} attributes.`,
+    `Import complete: ${categoryRows.length} categories, ${brandEntities.length} brands, ${productPlans.length} products, ${mediaUrlSet.size} images.`,
   );
 }
 
 seed()
   .catch((error) => {
-    console.error("Seed failed:", error);
+    console.error("Import failed:", error);
     process.exitCode = 1;
   })
   .finally(async () => {

@@ -8,7 +8,7 @@ export default function Breadcrumbs({
   items: { name: string; href: string }[];
 }) {
   return (
-    <nav aria-label="مسیر صفحه" className="text-sm text-muted-foreground">
+    <nav aria-label="مسیر صفحه" className="text-xs text-muted-foreground sm:text-sm">
       <ol className="flex flex-wrap items-center gap-1">
         {items.map((item, index) => {
           const isLast = index === items.length - 1;

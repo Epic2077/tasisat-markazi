@@ -13,7 +13,7 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Badge } from "../ui/badge";
 import type { AppRoute } from "@/src/lib/routes";
 
-type BannerSlide = {
+export type BannerSlide = {
   image: string;
   alt: string;
   badge: string;
@@ -28,7 +28,7 @@ type BannerSlide = {
   overlayClass?: string;
 };
 
-const SLIDES: BannerSlide[] = [
+const DEFAULT_SLIDES: BannerSlide[] = [
   {
     image: "/images/banner.png",
     alt: "گرمای دلپذیر در زمستان؛ انواع بخاری برقی و گازی",
@@ -36,7 +36,7 @@ const SLIDES: BannerSlide[] = [
     title: "گرمای دلپذیر در زمستان",
     subtitle: "انواع بخاری برقی و گازی با بهترین قیمت",
     ctaText: "مشاهده محصولات",
-    href: "/categories/heaters",
+    href: "/categories/بخاری",
     align: "start",
     theme: "light",
   },
@@ -47,7 +47,7 @@ const SLIDES: BannerSlide[] = [
     title: "تابستان را خنک بمانید",
     subtitle: "انواع کولر آبی سلولزی با تخفیف ویژه",
     ctaText: "مشاهده کولرهای آبی",
-    href: "/categories/air-coolers",
+    href: "/categories/water-cooler",
     align: "start",
     theme: "dark",
     overlayClass:
@@ -84,10 +84,11 @@ function usePrefersReducedMotion(): boolean {
   return useSyncExternalStore(subscribeReducedMotion, getReducedMotion, () => false);
 }
 
-export default function Banner() {
-  const total = SLIDES.length;
+export default function Banner({ slides }: { slides?: BannerSlide[] }) {
+  const activeSlides = slides && slides.length > 0 ? slides : DEFAULT_SLIDES;
+  const total = activeSlides.length;
   // Track renders [lastClone, ...slides, firstClone] so the loop never jumps.
-  const extended = [SLIDES[total - 1], ...SLIDES, SLIDES[0]];
+  const extended = [activeSlides[total - 1], ...activeSlides, activeSlides[0]];
 
   const [position, setPosition] = useState(1);
   const [animate, setAnimate] = useState(true);
@@ -150,6 +151,26 @@ export default function Banner() {
   const activeIndex =
     position === 0 ? total - 1 : position === total + 1 ? 0 : position - 1;
 
+  const touchStartX = useRef<number | null>(null);
+
+  function handleTouchStart(event: React.TouchEvent<HTMLDivElement>) {
+    touchStartX.current = event.touches[0]?.clientX ?? null;
+    setPaused(true);
+  }
+
+  function handleTouchEnd(event: React.TouchEvent<HTMLDivElement>) {
+    const startX = touchStartX.current;
+    touchStartX.current = null;
+    setPaused(false);
+    if (startX === null) return;
+    const endX = event.changedTouches[0]?.clientX ?? startX;
+    const deltaX = endX - startX;
+    if (Math.abs(deltaX) < 40) return;
+    // Track is laid out left-to-right: swipe left reveals the next slide.
+    if (deltaX < 0) goNext();
+    else goPrev();
+  }
+
   return (
     <section
       aria-roledescription="carousel"
@@ -159,6 +180,8 @@ export default function Banner() {
       onMouseLeave={() => setPaused(false)}
       onFocus={() => setPaused(true)}
       onBlur={() => setPaused(false)}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
     >
       <div
         dir="ltr"
@@ -174,31 +197,32 @@ export default function Banner() {
               key={`${slide.image}-${index}`}
               dir="rtl"
               aria-hidden={!isActive}
-              className="relative h-72 w-full shrink-0 md:h-96 lg:h-[440px]"
+              className="relative h-64 w-full shrink-0 sm:h-72 md:h-96 lg:h-[440px]"
             >
               <Image
                 src={slide.image}
                 alt={slide.alt}
                 fill
+                loading="eager"
                 priority={index === 1}
-                sizes="(max-width: 768px) 100vw, 1280px"
+                sizes="(max-width: 1280px) 100vw, 1280px"
                 className="object-cover"
               />
               {slide.overlayClass && (
                 <div className={`absolute inset-0 ${slide.overlayClass}`} />
               )}
               <div
-                className={`absolute inset-0 flex items-center px-6 md:px-14 ${
+                className={`absolute inset-0 flex items-center px-4 sm:px-6 md:px-14 ${
                   slide.align === "end" ? "justify-end" : "justify-start"
                 }`}
               >
                 <div
-                  className={`relative z-10 flex flex-col items-start gap-3 text-start md:gap-5 ${
+                  className={`relative z-10 flex flex-col items-start gap-2 text-start sm:gap-3 md:gap-5 ${
                     slide.align === "end" ? "max-w-md" : "max-w-xl"
                   }`}
                 >
                   <Badge
-                    className={`border-4 px-4 py-3 text-sm font-bold md:px-5 md:py-4 md:text-base ${
+                    className={`border-2 px-2.5 py-1 text-[11px] font-bold sm:border-4 sm:px-4 sm:py-3 sm:text-sm md:px-5 md:py-4 md:text-base ${
                       isDark
                         ? "border-white/30 bg-white/95 text-foreground"
                         : "border-amber-100 bg-accent text-foreground"
@@ -207,14 +231,14 @@ export default function Banner() {
                     {slide.badge}
                   </Badge>
                   <h2
-                    className={`text-3xl font-black leading-tight md:text-5xl ${
+                    className={`text-xl font-black leading-tight sm:text-3xl md:text-5xl ${
                       isDark ? "text-white drop-shadow" : "text-foreground"
                     }`}
                   >
                     {slide.title}
                   </h2>
                   <p
-                    className={`text-lg font-bold md:text-2xl ${
+                    className={`text-sm font-bold sm:text-lg md:text-2xl ${
                       isDark ? "text-white/90" : "text-foreground/80"
                     }`}
                   >
@@ -222,14 +246,14 @@ export default function Banner() {
                   </p>
                   <Link
                     href={slide.href}
-                    className={`inline-flex h-12 items-center justify-center gap-1 rounded-3xl px-6 text-base font-bold transition-colors md:h-14 md:text-lg ${
+                    className={`inline-flex h-9 items-center justify-center gap-1 rounded-3xl px-4 text-sm font-bold transition-colors sm:h-12 sm:px-6 sm:text-base md:h-14 md:text-lg ${
                       isDark
                         ? "bg-white text-foreground hover:bg-white/90"
                         : "bg-accent text-foreground hover:bg-accent/80"
                     }`}
                   >
                     {slide.ctaText}
-                    <ChevronLeft className="size-5" />
+                    <ChevronLeft className="size-4 sm:size-5" />
                   </Link>
                 </div>
               </div>
@@ -242,7 +266,7 @@ export default function Banner() {
         type="button"
         onClick={goPrev}
         aria-label="اسلاید قبلی"
-        className="absolute right-2 top-1/2 z-20 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-foreground/40 text-background transition hover:bg-foreground/60"
+        className="absolute right-2 top-1/2 z-20 hidden size-10 -translate-y-1/2 items-center justify-center rounded-full bg-foreground/40 text-background transition hover:bg-foreground/60 sm:flex"
       >
         <ChevronRight className="size-5" />
       </button>
@@ -250,13 +274,13 @@ export default function Banner() {
         type="button"
         onClick={goNext}
         aria-label="اسلاید بعدی"
-        className="absolute left-2 top-1/2 z-20 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-foreground/40 text-background transition hover:bg-foreground/60"
+        className="absolute left-2 top-1/2 z-20 hidden size-10 -translate-y-1/2 items-center justify-center rounded-full bg-foreground/40 text-background transition hover:bg-foreground/60 sm:flex"
       >
         <ChevronLeft className="size-5" />
       </button>
 
-      <div className="absolute inset-x-0 bottom-4 z-20 flex justify-center gap-2">
-        {SLIDES.map((slide, index) => (
+      <div className="absolute inset-x-0 bottom-3 z-20 flex justify-center gap-2 sm:bottom-4">
+        {activeSlides.map((slide, index) => (
           <button
             key={slide.image}
             type="button"

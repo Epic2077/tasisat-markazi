@@ -31,7 +31,9 @@ export default function AddToCartButton({
   }, []);
 
   const sizeClass =
-    size === "large" ? "h-11 px-6 text-base" : "h-9 px-3 text-sm";
+    size === "large"
+      ? "h-10 px-4 text-sm sm:h-11 sm:px-6 sm:text-base"
+      : "h-8 px-2 text-[11px] sm:h-9 sm:px-3 sm:text-sm";
 
   if (outOfStock) {
     return (
@@ -71,12 +73,12 @@ export default function AddToCartButton({
     >
       {feedback ? (
         <>
-          <Check className="size-4" />
+          <Check className="size-3.5 sm:size-4" />
           به‌زودی فعال می‌شود
         </>
       ) : (
         <>
-          <ShoppingCart className="size-4" />
+          <ShoppingCart className="size-3.5 sm:size-4" />
           افزودن به سبد خرید
         </>
       )}

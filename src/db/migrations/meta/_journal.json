@@ -22,6 +22,13 @@
       "when": 1797412444355,
       "tag": "0002_category_description_and_search_log",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797425014253,
+      "tag": "0003_phase2_admin_cms",
+      "breakpoints": true
     }
   ]
 }

@@ -23,11 +23,29 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       changeFrequency: "weekly" as const,
       priority: 0.8,
     })),
+    ...data.brands.map((brand) => ({
+      url: absoluteUrl(`/brands/${brand.slug}`),
+      lastModified: brand.updatedAt,
+      changeFrequency: "weekly" as const,
+      priority: 0.7,
+    })),
     ...data.products.map((product) => ({
       url: absoluteUrl(`/products/${product.slug}`),
       lastModified: product.updatedAt,
       changeFrequency: "weekly" as const,
       priority: 0.7,
+    })),
+    ...data.pages.map((page) => ({
+      url: absoluteUrl(`/pages/${page.slug}`),
+      lastModified: page.updatedAt,
+      changeFrequency: "monthly" as const,
+      priority: 0.5,
+    })),
+    ...data.posts.map((post) => ({
+      url: absoluteUrl(`/blog/${post.slug}`),
+      lastModified: post.updatedAt,
+      changeFrequency: "weekly" as const,
+      priority: 0.6,
     })),
   ];
 }

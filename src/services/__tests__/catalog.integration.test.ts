@@ -1,11 +1,13 @@
 import { afterAll, describe, expect, it } from "vitest";
 import {
+  getBrandPage,
   getCategoryPage,
   getHomeData,
   getNavCategories,
   getNavMenu,
   getProductPage,
   getProductsPage,
+  listBrandProducts,
   listCategoryProducts,
   searchProducts,
   suggestSearch,
@@ -17,156 +19,158 @@ import { parseProductFilters, toSerializedFilters } from "@/src/lib/product-filt
 const hasDatabase = Boolean(process.env.DATABASE_URL);
 const describeWithDb = hasDatabase ? describe : describe.skip;
 
+const KCOOLER_SLUG = "کولر-آبی-8000-کوپال-مدل-kc80";
+
 afterAll(async () => {
   await closeDb();
 });
 
-describeWithDb("catalog service (seeded database)", () => {
+describeWithDb("catalog service (product.sql database)", () => {
   it("exposes root categories for navigation", async () => {
     const categories = await getNavCategories();
-    expect(categories.map((c) => c.slug)).toContain("heaters");
-    expect(categories.map((c) => c.slug)).toContain("air-coolers");
-    expect(categories).toHaveLength(6);
+    const slugs = categories.map((c) => c.slug);
+    expect(slugs).toContain("water-heater");
+    expect(slugs).toContain("سرمایشی");
+    expect(slugs).not.toContain("brands");
+    expect(categories).toHaveLength(11);
   });
 
-  it("builds the navigation mega menu with subcategories, descriptions and brands", async () => {
+  it("builds the navigation mega menu with subcategories and brands", async () => {
     const menu = await getNavMenu();
-    expect(menu).toHaveLength(6);
+    expect(menu).toHaveLength(11);
 
-    const heaters = menu.find((c) => c.slug === "heaters")!;
-    expect(heaters.description).toBeTruthy();
-    expect(heaters.subcategories.map((s) => s.slug)).toEqual([
-      "gas-heaters",
-      "electric-heaters",
+    const cooling = menu.find((c) => c.slug === "سرمایشی")!;
+    expect(cooling.subcategories.map((s) => s.slug)).toEqual([
+      "split",
+      "water-cooler",
     ]);
-    const electric = heaters.subcategories.find((s) => s.slug === "electric-heaters")!;
-    expect(electric.description).toBeTruthy();
-    expect(electric.brands.map((b) => b.slug)).toEqual(["akhwan", "snowa"]);
-    // Root brands are the union of its subcategory brands (sorted by Persian name).
-    expect(heaters.brands.map((b) => b.slug)).toEqual(["akhwan", "snowa", "botan"]);
+    const waterCooler = cooling.subcategories.find((s) => s.slug === "water-cooler")!;
+    expect(waterCooler.brands.map((b) => b.slug)).toContain("copal");
+    expect(cooling.brands.map((b) => b.slug)).toContain("copal");
+  });
 
-    // Boilers have no subcategory: brands still appear directly under the root.
-    const boilers = menu.find((c) => c.slug === "boilers")!;
-    expect(boilers.subcategories).toHaveLength(0);
-    expect(boilers.brands.map((b) => b.slug)).toEqual(["iran-radiator", "botan"]);
+  it("includes every published category in the navigation menu tree", async () => {
+    const menu = await getNavMenu();
+    const flatten = (nodes: (typeof menu)[number]["subcategories"]): string[] =>
+      nodes.flatMap((node) => [node.slug, ...flatten(node.children)]);
+    const slugs = menu.flatMap((category) => [
+      category.slug,
+      ...flatten(category.subcategories),
+    ]);
+
+    expect(slugs).toHaveLength(62);
+    expect(new Set(slugs).size).toBe(62);
+    expect(slugs).toContain("q4");
+    expect(slugs).toContain("کولر-کوپال");
+
+    const pages = await Promise.all(slugs.map((slug) => getCategoryPage(slug)));
+    expect(pages.every((page) => page !== null)).toBe(true);
   });
 
   it("lists products from subcategories on the root category page", async () => {
-    const airCoolers = await getCategoryPage("air-coolers");
-    expect(airCoolers!.children.map((c) => c.slug)).toEqual([
-      "cellulose-coolers",
-      "low-power-coolers",
+    const cooling = await getCategoryPage("سرمایشی");
+    expect(cooling!.children.map((c) => c.slug)).toEqual([
+      "split",
+      "water-cooler",
     ]);
 
     const filters = { page: 1, sort: "newest" as const, brandIds: [], attributeSelections: [] };
-    const rootResult = await listCategoryProducts({ categorySlug: "air-coolers", filters });
-    expect(rootResult.total).toBe(3);
+    const rootResult = await listCategoryProducts({ categorySlug: "سرمایشی", filters });
+    expect(rootResult.total).toBe(174);
 
-    const subResult = await listCategoryProducts({ categorySlug: "low-power-coolers", filters });
-    expect(subResult.total).toBe(1);
-    expect(subResult.products[0].slug).toBe("parskhazar-air-cooler-3000");
+    const subResult = await listCategoryProducts({ categorySlug: "water-cooler", filters });
+    expect(subResult.total).toBe(51);
   });
 
   it("includes the category ancestor chain in product breadcrumbs", async () => {
-    const product = await getProductPage("snowa-air-cooler-5000");
+    const product = await getProductPage(KCOOLER_SLUG);
+    expect(product).not.toBeNull();
     expect(product!.breadcrumbs.map((b) => b.href)).toEqual([
       "/",
-      "/categories/air-coolers",
-      "/categories/cellulose-coolers",
-      "/products/snowa-air-cooler-5000",
+      "/categories/سرمایشی",
+      "/categories/water-cooler",
+      "/categories/کولر-کوپال",
+      `/products/${KCOOLER_SLUG}`,
     ]);
   });
 
   it("returns homepage data from the database", async () => {
     const home = await getHomeData();
     expect(home.categories.length).toBeGreaterThan(0);
-    expect(home.categories.every((c) => Boolean(c.imageKey))).toBe(true);
     expect(home.newest.length).toBeGreaterThan(0);
-    expect(home.offers.length).toBeGreaterThan(0);
-    // Offers must actually be discounted.
+    expect(Array.isArray(home.offers)).toBe(true);
     expect(
-      home.offers.every((p) => p.compareAtRial !== null && p.priceRial !== null && p.compareAtRial > p.priceRial),
+      home.offers.every(
+        (p) => p.compareAtRial !== null && p.priceRial !== null && p.compareAtRial > p.priceRial,
+      ),
     ).toBe(true);
   });
 
   it("lists products sorted by price", async () => {
     const page = await getProductsPage({ sort: "price_asc", page: 1 });
-    expect(page.total).toBe(15);
+    expect(page.total).toBe(388);
     const prices = page.products.map((p) => p.priceRial ?? 0);
     const sorted = [...prices].sort((a, b) => a - b);
     expect(prices).toEqual(sorted);
   });
 
-  it("returns a product page with variants, specs, images, related products and SEO override", async () => {
-    const product = await getProductPage("snowa-air-cooler-5000");
+  it("returns a product page with variants, images, related products and brand", async () => {
+    const product = await getProductPage(KCOOLER_SLUG);
     expect(product).not.toBeNull();
-    expect(product!.name).toContain("اسنوا");
-    expect(product!.brand?.slug).toBe("snowa");
-    expect(product!.variants.length).toBeGreaterThan(0);
-    expect(product!.specs.some((s) => s.name === "شدت جریان هوا" && s.value.includes("5000"))).toBe(true);
+    expect(product!.name).toContain("کوپال");
+    expect(product!.brand?.slug).toBe("copal");
+    expect(product!.variants).toHaveLength(1);
+    expect(product!.variants[0].priceRial).toBe(170_000_000);
+    expect(product!.variants[0].stock).toBe("in_stock");
     expect(product!.images.length).toBeGreaterThan(0);
     expect(product!.related.length).toBeGreaterThan(0);
-    expect(product!.seo?.title).toContain("کولر آبی سلولزی اسنوا");
     expect(product!.breadcrumbs[0].href).toBe("/");
   });
 
-  it("returns variants for a multi-variant product", async () => {
-    const product = await getProductPage("akhwan-split-18000");
-    expect(product).not.toBeNull();
-    expect(product!.variants).toHaveLength(2);
-    expect(product!.variants[0].stock).toBe("in_stock");
-    expect(product!.variants[0].priceRial).toBeLessThan(product!.variants[1].priceRial);
-  });
-
-  it("returns stock status including out-of-stock and low-stock", async () => {
-    const outOfStock = await getProductPage("parskhazar-air-cooler-3000");
+  it("returns stock statuses for in-stock, out-of-stock and call-for-price products", async () => {
+    const outOfStock = await getProductPage("رادیاتور-ایستاده-آنیت،-مدل-اپتیما-جدی");
     expect(outOfStock!.variants[0].stock).toBe("out_of_stock");
 
-    const low = await getProductPage("snowa-panel-heater-1200");
-    expect(low!.variants[0].stock).toBe("low_stock");
+    const callForPrice = await getProductPage("محلول-صداگیر-mc2");
+    expect(callForPrice!.variants).toHaveLength(0);
+    expect(callForPrice!.longDescription).toBeTruthy();
+
+    const search = await searchProducts("محلول صداگیر");
+    const card = search.products.find((p) => p.slug === "محلول-صداگیر-mc2");
+    expect(card?.stock).toBe("in_stock");
   });
 
-  it("returns null for unknown or unpublished slugs", async () => {
+  it("returns null for unknown slugs", async () => {
     expect(await getProductPage("does-not-exist")).toBeNull();
     expect(await getCategoryPage("does-not-exist")).toBeNull();
+    expect(await getBrandPage("does-not-exist")).toBeNull();
   });
 
-  it("builds category page data with configurable filters", async () => {
-    const category = await getCategoryPage("air-coolers");
+  it("builds category page data with brand filters", async () => {
+    const category = await getCategoryPage("سرمایشی");
     expect(category).not.toBeNull();
-    expect(category!.description).toBeTruthy();
-    expect(category!.filterConfig.attributes.map((a) => a.code)).toContain("energy_class");
-    expect(category!.filterConfig.brands.map((b) => b.slug)).toContain("snowa");
-    expect(category!.seo?.title).toContain("کولر آبی");
+    expect(category!.filterConfig.attributes).toHaveLength(0);
+    expect(category!.filterConfig.brands.map((b) => b.slug)).toContain("copal");
   });
 
-  it("filters category products by a configurable attribute option", async () => {
-    const category = await getCategoryPage("air-coolers");
-    expect(category).not.toBeNull();
-
-    const classAttr = category!.filterConfig.attributes.find((a) => a.code === "energy_class")!;
-    const aPlusPlus = classAttr.options.find((o) => o.value === "A++")!;
-
-    const parsed = parseProductFilters(
-      { "attr.energy_class": "A++" },
-      category!.filterConfig,
-    );
-    expect(parsed.attributeSelections).toHaveLength(1);
+  it("filters category products by brand", async () => {
+    const category = await getCategoryPage("سرمایشی");
+    const parsed = parseProductFilters({ brand: "copal" }, category!.filterConfig);
+    expect(parsed.brandIds).toHaveLength(1);
 
     const result = await listCategoryProducts({
-      categorySlug: "air-coolers",
+      categorySlug: "سرمایشی",
       filters: parsed,
     });
-    expect(result.total).toBe(1);
-    expect(result.products[0].slug).toBe("parskhazar-air-cooler-3000");
+    expect(result.total).toBeGreaterThan(0);
+    expect(result.products.every((p) => p.brandSlug === "copal")).toBe(true);
 
     const serialized = toSerializedFilters(parsed, category!.filterConfig);
-    expect(serialized.attributes.energy_class).toEqual(["A++"]);
-    expect(aPlusPlus.value).toBe("A++");
+    expect(serialized.brands).toEqual(["copal"]);
   });
 
   it("ignores unknown filter options and brands", async () => {
-    const category = await getCategoryPage("air-coolers");
+    const category = await getCategoryPage("سرمایشی");
     const parsed = parseProductFilters(
       { "attr.energy_class": "Z++", brand: "unknown-brand" },
       category!.filterConfig,
@@ -176,28 +180,44 @@ describeWithDb("catalog service (seeded database)", () => {
   });
 
   it("searches with Persian normalization (Arabic letters, ZWNJ)", async () => {
-    const result = await searchProducts("كولر\u200cآبي");
-    expect(result.total).toBeGreaterThanOrEqual(3);
-    expect(result.products.some((p) => p.slug === "snowa-air-cooler-5000")).toBe(true);
-    expect(result.categories.some((c) => c.slug === "air-coolers")).toBe(true);
+    const result = await searchProducts("كولر\u200cآبي 8000 كوپال");
+    expect(result.total).toBeGreaterThan(0);
+    expect(result.products.some((p) => p.slug === KCOOLER_SLUG)).toBe(true);
+
+    const broad = await searchProducts("كولر\u200cآبي");
+    expect(broad.total).toBeGreaterThan(0);
+    expect(broad.categories.some((c) => c.slug === "water-cooler")).toBe(true);
   });
 
   it("returns no results for an unmatched query", async () => {
-    const result = await searchProducts("یخچال");
+    const result = await searchProducts("زززززز");
     expect(result.total).toBe(0);
     expect(result.products).toHaveLength(0);
   });
 
   it("suggests products and categories for autocomplete", async () => {
-    const suggestion = await suggestSearch("اسپیلت");
-    expect(suggestion.categories.some((c) => c.slug === "split-ac")).toBe(true);
+    const suggestion = await suggestSearch("کولر");
+    expect(suggestion.categories.some((c) => c.slug === "water-cooler")).toBe(true);
     expect(suggestion.products.length).toBeGreaterThan(0);
+  });
+
+  it("builds brand pages with products", async () => {
+    const brand = await getBrandPage("copal");
+    expect(brand).not.toBeNull();
+    expect(brand!.name).toBe("کوپال");
+    expect(brand!.breadcrumbs.map((b) => b.href)).toEqual(["/", "/brands/copal"]);
+    expect(brand!.filterConfig.brands).toEqual([]);
+
+    const filters = { page: 1, sort: "newest" as const, brandIds: [], attributeSelections: [] };
+    const result = await listBrandProducts({ brandSlug: "copal", filters });
+    expect(result.total).toBe(41);
+    expect(result.products.every((p) => p.brandSlug === "copal")).toBe(true);
   });
 
   it("provides sitemap entries", async () => {
     const sitemap = await getSitemapData();
-    // 6 root categories + 10 subcategories.
-    expect(sitemap.categories).toHaveLength(16);
-    expect(sitemap.products).toHaveLength(15);
+    expect(sitemap.categories).toHaveLength(62);
+    expect(sitemap.brands).toHaveLength(9);
+    expect(sitemap.products).toHaveLength(388);
   });
 });

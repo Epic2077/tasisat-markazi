@@ -9,6 +9,7 @@ import {
   type ParsedFilters,
   type SortKey,
 } from "@/src/lib/product-filters";
+import React from "react";
 
 export type StockStatus = "in_stock" | "low_stock" | "out_of_stock";
 
@@ -17,6 +18,7 @@ export type ProductCard = {
   slug: string;
   name: string;
   brandName: string | null;
+  brandSlug: string | null;
   category: { slug: string; name: string } | null;
   priceRial: number | null;
   compareAtRial: number | null;
@@ -34,7 +36,20 @@ export type ProductListResult = {
 
 export type NavCategory = { slug: string; name: string };
 
-export type HomeCategory = { slug: string; name: string; imageKey: string | null };
+export type HomeCategory = {
+  slug: string;
+  name: string;
+  imageKey: string | null;
+};
+
+export type HomeTrust = { slug: string };
+
+export type HomeTrustCard = {
+  slug: string;
+  name: string;
+  icon: React.ReactNode;
+  description: string;
+};
 
 export type NavBrand = { slug: string; name: string };
 
@@ -43,6 +58,7 @@ export type NavSubcategory = {
   name: string;
   description: string | null;
   brands: NavBrand[];
+  children: NavSubcategory[];
 };
 
 export type NavMenuCategory = {
@@ -68,6 +84,16 @@ export type CategoryPageData = {
   imageKey: string | null;
   breadcrumbs: { name: string; href: string }[];
   children: { slug: string; name: string }[];
+  filterConfig: FilterConfig;
+  seo: SeoMetaRow | null;
+};
+
+export type BrandPageData = {
+  id: string;
+  slug: string;
+  name: string;
+  logo: { key: string; alt: string } | null;
+  breadcrumbs: { name: string; href: string }[];
   filterConfig: FilterConfig;
   seo: SeoMetaRow | null;
 };
@@ -140,10 +166,15 @@ async function toCards(rows: repo.ProductListRow[]): Promise<ProductCard[]> {
       slug: row.slug,
       name: row.name,
       brandName: row.brandName,
+      brandSlug: row.brandSlug,
       category: cats.get(row.id) ?? null,
       priceRial: row.priceRial,
       compareAtRial: row.compareAtRial,
-      stock: computeStock(row.onHand, row.reserved, row.lowStockThreshold),
+      // Unpriced products have no variant/inventory row and are sold by phone.
+      stock:
+        row.priceRial === null
+          ? "in_stock"
+          : computeStock(row.onHand, row.reserved, row.lowStockThreshold),
       image: image ? { key: image.key, alt: image.alt ?? row.name } : null,
     } satisfies ProductCard;
   });
@@ -169,7 +200,11 @@ function collectSubtreeIds(
   while (expanded) {
     expanded = false;
     for (const category of categories) {
-      if (category.parentId && ids.has(category.parentId) && !ids.has(category.id)) {
+      if (
+        category.parentId &&
+        ids.has(category.parentId) &&
+        !ids.has(category.id)
+      ) {
         ids.add(category.id);
         expanded = true;
       }
@@ -201,23 +236,45 @@ export async function getNavMenu(): Promise<NavMenuCategory[]> {
     brandsByCategory.set(row.categoryId, list);
   }
 
+  const childrenByParent = new Map<string, typeof categories>();
+  for (const category of categories) {
+    if (!category.parentId) continue;
+    const list = childrenByParent.get(category.parentId) ?? [];
+    list.push(category);
+    childrenByParent.set(category.parentId, list);
+  }
+
+  const buildSubcategory = (
+    category: (typeof categories)[number],
+  ): NavSubcategory => ({
+    slug: category.slug,
+    name: category.name,
+    description: category.description,
+    brands: sortBrands(brandsByCategory.get(category.id) ?? []),
+    children: (childrenByParent.get(category.id) ?? []).map(buildSubcategory),
+  });
+
+  const collectBrands = (
+    nodes: NavSubcategory[],
+    into: Map<string, NavBrand>,
+  ) => {
+    for (const node of nodes) {
+      for (const brand of node.brands) into.set(brand.slug, brand);
+      collectBrands(node.children, into);
+    }
+  };
+
   const roots = categories.filter((cat) => cat.parentId === null);
 
   return roots.map((root) => {
-    const subcategories: NavSubcategory[] = categories
-      .filter((cat) => cat.parentId === root.id)
-      .map((child) => ({
-        slug: child.slug,
-        name: child.name,
-        description: child.description,
-        brands: sortBrands(brandsByCategory.get(child.id) ?? []),
-      }));
+    const subcategories = (childrenByParent.get(root.id) ?? []).map(
+      buildSubcategory,
+    );
 
     const union = new Map<string, NavBrand>();
-    for (const brand of brandsByCategory.get(root.id) ?? []) union.set(brand.slug, brand);
-    for (const sub of subcategories) {
-      for (const brand of sub.brands) union.set(brand.slug, brand);
-    }
+    for (const brand of brandsByCategory.get(root.id) ?? [])
+      union.set(brand.slug, brand);
+    collectBrands(subcategories, union);
 
     return {
       slug: root.slug,
@@ -282,7 +339,9 @@ export async function getProductsPage(input: {
   };
 }
 
-export async function getCategoryPage(slug: string): Promise<CategoryPageData | null> {
+export async function getCategoryPage(
+  slug: string,
+): Promise<CategoryPageData | null> {
   "use cache";
   cacheLife("hours");
   cacheTag("catalog:categories", `catalog:category:${slug}`);
@@ -319,7 +378,11 @@ export async function getCategoryPage(slug: string): Promise<CategoryPageData | 
     name: category.name,
     description: category.description,
     imageKey: category.imageKey,
-    breadcrumbs: [{ name: "خانه", href: "/" }, ...ancestors, { name: category.name, href: `/categories/${category.slug}` }],
+    breadcrumbs: [
+      { name: "خانه", href: "/" },
+      ...ancestors,
+      { name: category.name, href: `/categories/${category.slug}` },
+    ],
     children,
     filterConfig: {
       attributes: filterAttributes.map((attr) => ({
@@ -375,6 +438,83 @@ export async function listCategoryProducts(input: {
   };
 }
 
+export async function getBrandPage(
+  slug: string,
+): Promise<BrandPageData | null> {
+  "use cache";
+  cacheLife("hours");
+  cacheTag("catalog:brands", `catalog:brand:${slug}`);
+
+  const brand = await repo.findBrandBySlug(slug);
+  if (!brand) return null;
+
+  const [brandCategories, seo] = await Promise.all([
+    repo.getBrandCategories(brand.id),
+    findSeoMeta("brand", brand.id),
+  ]);
+  const filterAttributes = await repo.getFilterAttributesForCategories(
+    brandCategories.map((category) => category.id),
+  );
+
+  return {
+    id: brand.id,
+    slug: brand.slug,
+    name: brand.name,
+    logo: brand.logoKey ? { key: brand.logoKey, alt: brand.name } : null,
+    breadcrumbs: [
+      { name: "خانه", href: "/" },
+      { name: brand.name, href: `/brands/${brand.slug}` },
+    ],
+    filterConfig: {
+      attributes: filterAttributes.map((attr) => ({
+        id: attr.id,
+        code: attr.code,
+        name: attr.name,
+        options: attr.options,
+      })),
+      brands: [],
+    },
+    seo,
+  };
+}
+
+export async function listBrandProducts(input: {
+  brandSlug: string;
+  filters: ParsedFilters;
+}): Promise<ProductListResult> {
+  "use cache";
+  cacheLife("minutes");
+  cacheTag("catalog:products");
+
+  const brand = await repo.findBrandBySlug(input.brandSlug);
+  if (!brand) {
+    return {
+      products: [],
+      total: 0,
+      page: 1,
+      totalPages: 1,
+      pageSize: PAGE_SIZE,
+    };
+  }
+
+  const { rows, total } = await repo.listProductRows({
+    brandIds: [brand.id],
+    attributeSelections: input.filters.attributeSelections,
+    sort: input.filters.sort,
+    page: input.filters.page,
+    pageSize: PAGE_SIZE,
+  });
+  const products = await toCards(rows);
+
+  return {
+    products,
+    total,
+    page: input.filters.page,
+    totalPages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
+    pageSize: PAGE_SIZE,
+  };
+}
+
 export async function searchProducts(rawQuery: string): Promise<SearchResult> {
   "use cache";
   cacheLife("minutes");
@@ -383,7 +523,13 @@ export async function searchProducts(rawQuery: string): Promise<SearchResult> {
   const query = rawQuery.trim();
   const tokens = tokenizePersian(query);
   if (tokens.length === 0) {
-    return { query, normalizedQuery: "", products: [], categories: [], total: 0 };
+    return {
+      query,
+      normalizedQuery: "",
+      products: [],
+      categories: [],
+      total: 0,
+    };
   }
 
   const [{ rows, total }, allCategories] = await Promise.all([
@@ -398,7 +544,9 @@ export async function searchProducts(rawQuery: string): Promise<SearchResult> {
 
   const products = await toCards(rows);
   const categories = allCategories
-    .filter((cat) => tokens.every((token) => normalizePersian(cat.name).includes(token)))
+    .filter((cat) =>
+      tokens.every((token) => normalizePersian(cat.name).includes(token)),
+    )
     .slice(0, 8)
     .map((cat) => ({ slug: cat.slug, name: cat.name }));
 
@@ -411,7 +559,9 @@ export async function searchProducts(rawQuery: string): Promise<SearchResult> {
   };
 }
 
-export async function suggestSearch(rawQuery: string): Promise<SearchSuggestion> {
+export async function suggestSearch(
+  rawQuery: string,
+): Promise<SearchSuggestion> {
   "use cache";
   cacheLife("minutes");
   cacheTag("catalog:search");
@@ -425,7 +575,9 @@ export async function suggestSearch(rawQuery: string): Promise<SearchSuggestion>
   ]);
 
   const categories = allCategories
-    .filter((cat) => tokens.every((token) => normalizePersian(cat.name).includes(token)))
+    .filter((cat) =>
+      tokens.every((token) => normalizePersian(cat.name).includes(token)),
+    )
     .slice(0, 4)
     .map((cat) => ({ slug: cat.slug, name: cat.name }));
 
@@ -435,7 +587,9 @@ export async function suggestSearch(rawQuery: string): Promise<SearchSuggestion>
   };
 }
 
-export async function getProductPage(slug: string): Promise<ProductPageData | null> {
+export async function getProductPage(
+  slug: string,
+): Promise<ProductPageData | null> {
   "use cache";
   cacheLife("hours");
   cacheTag("catalog:products", `catalog:product:${slug}`);
@@ -481,8 +635,11 @@ export async function getProductPage(slug: string): Promise<ProductPageData | nu
   const relatedRows = await repo.listProductRowsByIds(relatedIds);
   const related = await toCards(relatedRows);
 
-  const primaryCategory = categories.find((c) => c.isPrimary) ?? categories[0] ?? null;
-  const breadcrumbs: { name: string; href: string }[] = [{ name: "خانه", href: "/" }];
+  const primaryCategory =
+    categories.find((c) => c.isPrimary) ?? categories[0] ?? null;
+  const breadcrumbs: { name: string; href: string }[] = [
+    { name: "خانه", href: "/" },
+  ];
   if (primaryCategory) {
     // Include the category's ancestor chain (root > subcategory > product).
     const allCategories = await repo.listPublishedCategories();
@@ -515,7 +672,10 @@ export async function getProductPage(slug: string): Promise<ProductPageData | nu
     shippingInfo: product.shippingInfo,
     variants: variantViews,
     specs: specViews,
-    images: images.map((img) => ({ key: img.key, alt: img.alt ?? product.name })),
+    images: images.map((img) => ({
+      key: img.key,
+      alt: img.alt ?? product.name,
+    })),
     categories: categories.map((c) => ({ slug: c.slug, name: c.name })),
     faqs,
     related,

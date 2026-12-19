@@ -1,7 +1,7 @@
 import "server-only";
 import { and, asc, eq, isNull, lte, or } from "drizzle-orm";
 import { getDb } from "@/src/db/client";
-import { categories, products, seoMeta } from "@/src/db/schema";
+import { blogPosts, brands, categories, pages, products, seoMeta } from "@/src/db/schema";
 
 export type SeoEntityType = "product" | "category" | "brand" | "page" | "post";
 
@@ -64,4 +64,58 @@ export async function listSitemapCategories(): Promise<
     .from(categories)
     .where(and(eq(categories.status, "published"), isNull(categories.deletedAt)))
     .orderBy(asc(categories.slug));
+}
+
+/** Brands that have at least one published product. */
+export async function listSitemapPages(): Promise<
+  { slug: string; updatedAt: Date }[]
+> {
+  const now = new Date();
+  return getDb()
+    .select({ slug: pages.slug, updatedAt: pages.updatedAt })
+    .from(pages)
+    .where(
+      and(
+        eq(pages.status, "published"),
+        isNull(pages.deletedAt),
+        or(isNull(pages.publishAt), lte(pages.publishAt, now)),
+      ),
+    )
+    .orderBy(asc(pages.slug));
+}
+
+export async function listSitemapPosts(): Promise<
+  { slug: string; updatedAt: Date }[]
+> {
+  const now = new Date();
+  return getDb()
+    .select({ slug: blogPosts.slug, updatedAt: blogPosts.updatedAt })
+    .from(blogPosts)
+    .where(
+      and(
+        eq(blogPosts.status, "published"),
+        isNull(blogPosts.deletedAt),
+        or(isNull(blogPosts.publishAt), lte(blogPosts.publishAt, now)),
+      ),
+    )
+    .orderBy(asc(blogPosts.slug));
+}
+
+export async function listSitemapBrands(): Promise<
+  { slug: string; updatedAt: Date }[]
+> {
+  const now = new Date();
+  return getDb()
+    .selectDistinct({ slug: brands.slug, updatedAt: brands.updatedAt })
+    .from(brands)
+    .innerJoin(products, eq(products.brandId, brands.id))
+    .where(
+      and(
+        isNull(brands.deletedAt),
+        eq(products.status, "published"),
+        isNull(products.deletedAt),
+        or(isNull(products.publishAt), lte(products.publishAt, now)),
+      ),
+    )
+    .orderBy(asc(brands.slug));
 }

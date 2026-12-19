@@ -1,13 +1,16 @@
 import { and, eq, isNull, lte, or } from "drizzle-orm";
 import { getDb } from "@/src/db/client";
-import { categories, products } from "@/src/db/schema";
+import { categories, products, redirects } from "@/src/db/schema";
 
 const TTL_MS = 30_000;
+
+type RedirectEntry = { toPath: string | null; status: "301" | "302" | "410" };
 
 type SlugCache = {
   expiresAt: number;
   productSlugs: Set<string>;
   categorySlugs: Set<string>;
+  redirects: Map<string, RedirectEntry>;
 };
 
 const globalForSlugs = globalThis as unknown as { __slugCache?: SlugCache };
@@ -15,7 +18,7 @@ const globalForSlugs = globalThis as unknown as { __slugCache?: SlugCache };
 async function loadSlugs(): Promise<SlugCache> {
   const now = new Date();
   const db = getDb();
-  const [productRows, categoryRows] = await Promise.all([
+  const [productRows, categoryRows, redirectRows] = await Promise.all([
     db
       .select({ slug: products.slug })
       .from(products)
@@ -30,12 +33,16 @@ async function loadSlugs(): Promise<SlugCache> {
       .select({ slug: categories.slug })
       .from(categories)
       .where(and(eq(categories.status, "published"), isNull(categories.deletedAt))),
+    db.select().from(redirects),
   ]);
 
   return {
     expiresAt: Date.now() + TTL_MS,
     productSlugs: new Set(productRows.map((row) => row.slug)),
     categorySlugs: new Set(categoryRows.map((row) => row.slug)),
+    redirects: new Map(
+      redirectRows.map((row) => [row.fromPath, { toPath: row.toPath, status: row.status }]),
+    ),
   };
 }
 
@@ -65,4 +72,11 @@ export async function isKnownProductSlug(slug: string): Promise<boolean> {
 export async function isKnownCategorySlug(slug: string): Promise<boolean> {
   const cache = await getSlugCache();
   return cache ? cache.categorySlugs.has(slug) : true;
+}
+
+export async function findRedirectForPath(
+  pathname: string,
+): Promise<RedirectEntry | null> {
+  const cache = await getSlugCache();
+  return cache ? (cache.redirects.get(pathname) ?? null) : null;
 }

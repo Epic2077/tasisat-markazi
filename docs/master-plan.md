@@ -626,7 +626,7 @@ Each phase is independently useful, excludes features that depend on later phase
 
 ### Phase 1 — Core Foundation & Storefront (Solo 6–8 DW · Team 3–4 DW)
 
-> **Status:** In progress — DB schema v2 (category descriptions, search log), seed pipeline, cached catalog services, product/category/search pages, Digikala-style mega menu, SEO foundation, unit + integration tests.
+> **Status:** ✅ Complete — DB schema v2 (category descriptions, search log), `product.sql` import pipeline, cached catalog services, product/category/brand/search pages, recursive Digikala-style mega menu, SEO foundation, unit + integration tests.
 
 - **Objectives:** a functional, crawlable, database-backed storefront.
 - **Inclusions:** project cleanup; design system + tokens; RTL global layout (header/nav/footer); Supabase/Postgres + Drizzle setup; seed data (real categories/products/attributes); product listing + detail pages; category pages with configurable filters; search with Persian normalization; per-page SEO metadata, sitemap, robots; not-found/loading/error pages; fix audit items 1–9.
@@ -636,6 +636,8 @@ Each phase is independently useful, excludes features that depend on later phase
 - **Risks:** search quality with Persian text; Next 16 caching semantics.
 
 ### Phase 2 — Administration & CMS (Solo 8–10 DW · Team 4–5 DW)
+
+> **Status:** 🚧 Implemented, migration pending — admin auth/RBAC/audit, dashboard, catalog CRUD, inventory, media library, pages/blocks, homepage, menus/footer, blog, publishing workflow/revisions, redirects, and public CMS routes are built. Apply `npm run db:migrate` and `npm run db:seed-admin` before using the admin panel.
 
 - **Objectives:** run the site without code changes.
 - **Inclusions:** admin auth + RBAC + audit log; dashboard foundation (real data); product/category/brand/attribute management; inventory + movements; media library; pages/blocks; homepage management; menus/footer; blog; publish workflow (draft/publish/schedule/preview/revisions); redirects.
